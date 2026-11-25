@@ -166,3 +166,4 @@ export * from './sessions/contract';
 export * from './sessions/send';
 
 export * from './sessions/start';
+export { withProductModelCallbacks } from './product';

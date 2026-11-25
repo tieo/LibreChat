@@ -148,6 +148,12 @@ import {
   resolveRecursionLimit,
 } from '~/agents/config';
 import {
+  createProductModelCallback,
+  createProductRemoteModelHandlers,
+  observeProductRun,
+  observeProductRunSetup,
+} from './product';
+import {
   isSteeringSupported,
   isSteerPreemptSupported,
   isSteerTerminalContinuationSupported,
@@ -186,7 +192,6 @@ import { buildAgentInitialToolSessions } from '~/agents/codeFilesSession';
 import { getDirectDispatcher, getProxyDispatcher } from '~/utils/proxy';
 import { getAzureCredentials, constructAzureURL } from '~/utils/azure';
 import { buildEffectiveToolApprovalPolicy } from '~/agents/hitl/allow';
-import { observeProductRun, observeProductRunSetup } from './product';
 import { supportsQueuedCompaction } from '~/agents/queuedCompaction';
 import { prepareQueuedCodeFileContext } from '~/files/code/queued';
 import { getBuiltInBaseURL } from '~/endpoints/openai/initialize';
@@ -1924,7 +1929,8 @@ type CallbackClientOptions = {
 type RunModelCallback =
   | ModelBoundChatModelCallback
   | ModelErrorTrackerCallback
-  | OverflowSignalCallback;
+  | OverflowSignalCallback
+  | CallbackHandlerMethods;
 
 /**
  * Installs run-stable callbacks on the model client itself. Subagent child
@@ -2928,7 +2934,8 @@ async function buildRun({
       hasActivePiiPatterns(appConfig?.messageFilter?.pii),
     sdkModelHost != null &&
       modelCallbacks?.some(
-        (callback) => callback.name === 'librechat-model-bound-content-filter',
+        (callback) =>
+          'name' in callback && callback.name === 'librechat-model-bound-content-filter',
       ) === true,
   );
   const output = appConfig?.config?.outputProtection;
@@ -3201,22 +3208,55 @@ async function buildRun({
           pressure: pressureFor(agent.id, budget),
         })
       : undefined;
+    const productContext = {
+      runId: isSubagent ? undefined : resolvedRunId,
+      conversationId: conversationId ?? requestBody?.conversationId,
+      agentId: agent.id,
+      model: selfModel,
+      provider: String(provider),
+      usage_type: isSubagent ? ('subagent' as const) : undefined,
+    };
+    const productModelCallback = createProductModelCallback(
+      productTrackingRequest,
+      productContext,
+      signal,
+    );
+    const productSummaryCallback = createProductModelCallback(
+      productTrackingRequest,
+      {
+        ...productContext,
+        usage_type: 'summarization',
+      },
+      signal,
+    );
+    const runtimeCallbacks = [
+      ...(modelCallbacks ?? []),
+      ...(overflowSignal == null ? [] : [overflowSignal]),
+    ];
     const agentCallbacks =
-      overflowSignal == null ? modelCallbacks : [...(modelCallbacks ?? []), overflowSignal];
+      overflowSignal == null && productModelCallback == null
+        ? modelCallbacks
+        : [...runtimeCallbacks, ...(productModelCallback == null ? [] : [productModelCallback])];
+    const summaryCallbacks =
+      productSummaryCallback == null
+        ? agentCallbacks
+        : [...runtimeCallbacks, productSummaryCallback];
     /** A summarizer on the agent's provider inherits the client callbacks; parameters that carry
-     *  their own replace them, so those carry every callback, the overflow signal included. */
-    const summarization = modelCallbacks?.length
-      ? {
-          ...shapedSummarization,
-          config: {
-            ...shapedSummarization.config,
-            parameters: withModelCallbacks(
-              { ...(shapedSummarization.config.parameters ?? {}) },
-              agentCallbacks,
-            ),
-          },
-        }
-      : shapedSummarization;
+     *  their own replace them, so those carry every callback, the overflow signal included, and
+     *  label product usage as summarization. */
+    const summarization =
+      modelCallbacks?.length || productSummaryCallback != null
+        ? {
+            ...shapedSummarization,
+            config: {
+              ...shapedSummarization.config,
+              parameters: withModelCallbacks(
+                { ...(shapedSummarization.config.parameters ?? {}) },
+                summaryCallbacks,
+              ),
+            },
+          }
+        : shapedSummarization;
 
     const hasExplicitStreamUsage = Object.prototype.hasOwnProperty.call(
       modelParameters ?? {},
@@ -4046,12 +4086,26 @@ async function buildRun({
       },
     };
   }
+  const productHandlerContext = {
+    runId: resolvedRunId,
+    conversationId: conversationId ?? requestBody?.conversationId,
+    agentId: agents[0]?.id,
+    model: agents[0]?.model_parameters?.model ?? agents[0]?.model ?? undefined,
+    provider: agents[0]?.provider,
+  };
   const runConfig = {
     claimQueuedCompaction,
     runId: resolvedRunId,
     graphConfig,
     tokenCounter,
-    customHandlers: runHandlers,
+    customHandlers:
+      registration?.remote && !registration.remote.hostModel
+        ? createProductRemoteModelHandlers(
+            runHandlers,
+            productTrackingRequest,
+            productHandlerContext,
+          )
+        : runHandlers,
     ...(protection != null && { providerTextProtection: protection }),
     ...(toolProtection != null && { toolResultProtection: toolProtection }),
     initialSessions,
