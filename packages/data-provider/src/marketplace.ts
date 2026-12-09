@@ -325,6 +325,8 @@ export const publishListingRequestSchema = z
     changelog: changelogSchema,
     /** Confirms the scan warnings the previous attempt listed. */
     acknowledgeWarnings: z.boolean().optional(),
+    /** Projects, filters and scans the source and answers with the preview; stores nothing. */
+    dryRun: z.boolean().optional(),
   })
   .strict();
 
@@ -334,6 +336,8 @@ export const publishVersionRequestSchema = z
     card: cardInputSchema.optional(),
     changelog: changelogSchema,
     acknowledgeWarnings: z.boolean().optional(),
+    /** See `publishListingRequestSchema`. */
+    dryRun: z.boolean().optional(),
   })
   .strict();
 
@@ -355,6 +359,18 @@ export interface TPublishListingResponse {
   reviewState: ListingReviewState;
   listingState: ListingState;
   capabilities: ListingCapability[];
+  warnings: TListingScanFinding[];
+}
+
+/** The answer to a dry run: what would be published, nothing stored. */
+export interface TPublishPreview {
+  dryRun: true;
+  /** The projected payload, as the scan and the moderator will see it. */
+  payload: Record<string, unknown>;
+  capabilities: ListingCapability[];
+  /** The files the version would carry: path and size in bytes, never their content. */
+  files: Array<{ path: string; size: number }>;
+  /** Findings the author must acknowledge to publish; hard blocks fail the request instead. */
   warnings: TListingScanFinding[];
 }
 

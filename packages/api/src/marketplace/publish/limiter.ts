@@ -7,16 +7,23 @@ import { createLimiter } from '~/middleware/limiter';
 /**
  * Publishing is slow and writes several documents, so a user gets a short per-minute burst. The
  * limit is `marketplace.publish.maxPerMinute`, read from the request's config on every request.
+ *
+ * A dry run stores nothing but still validates and scans, so it has its own budget of
+ * `DRY_RUN_MULTIPLE` times the publish limit under a separate namespace.
  */
+export const DRY_RUN_MULTIPLE = 5;
+
 export function createMarketplacePublishLimiter(
   deps: Pick<LimiterDependencies, 'limiterCache' | 'removePorts'>,
+  options: { namespace?: string; multiple?: number } = {},
 ): RateLimitRequestHandler {
+  const { namespace = 'marketplace_publish_user_limiter', multiple = 1 } = options;
   return createLimiter(deps, {
-    namespace: 'marketplace_publish_user_limiter',
+    namespace,
     window: 1,
     max: (req) =>
       getMarketplaceConfig((req as MarketplaceRequest).config?.config?.marketplace).publish
-        .maxPerMinute,
+        .maxPerMinute * multiple,
     key: (req) => (req as typeof req & { user?: { id?: string } }).user?.id,
     handler: async (_req, res) => {
       res.status(429).json({ code: ListingErrorCodes.LIMIT_REACHED });
