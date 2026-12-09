@@ -1,24 +1,22 @@
 import express from 'express';
 import { logger } from '@librechat/data-schemas';
 import {
-  Permissions,
   ListingErrorCodes,
   getMarketplaceConfig,
-  LISTING_KIND_PERMISSION,
   installListingRequestSchema,
   uninstallListingRequestSchema,
 } from 'librechat-data-provider';
-import type { IRole, IUser } from '@librechat/data-schemas';
 import type { Request, Response, Router } from 'express';
+import type { IRole } from '@librechat/data-schemas';
 import type { InstallServiceDeps, InstallCaller, InstallResult } from './service';
 import type { DistributedLock } from '~/cache/lock';
 import type { ListingReadDeps } from '../read';
 import type { MarketplaceUser } from '../http';
 import type { ServerRequest } from '~/types';
+import { createInstallService, principalsOf } from './service';
+import { createInstallPermission } from './permission';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { createDistributedLock } from '~/cache/lock';
-import { checkAccess } from '~/middleware/access';
-import { createInstallService } from './service';
 import { sendFailure } from '../http';
 
 export interface MarketplaceInstallRouterDeps {
@@ -42,14 +40,7 @@ export function createMarketplaceInstallRouter(deps: MarketplaceInstallRouterDep
     installers: deps.installers,
     lock: deps.lock ?? createDistributedLock(),
     checkPermission: deps.checkPermission,
-    canInstall: (req, kind) =>
-      checkAccess({
-        req: req as unknown as Request,
-        user: req.user as IUser,
-        permissionType: LISTING_KIND_PERMISSION[kind as keyof typeof LISTING_KIND_PERMISSION],
-        permissions: [Permissions.USE, Permissions.CREATE],
-        getRoleByName: deps.getRoleByName,
-      }),
+    canInstall: createInstallPermission(deps.getRoleByName),
   });
 
   const callerOf = (request: Request): InstallCaller | null => {
@@ -61,17 +52,7 @@ export function createMarketplaceInstallRouter(deps: MarketplaceInstallRouterDep
     return {
       req,
       user: { id: user.id, name: user.name ?? user.username, tenantId: user.tenantId },
-      principals: async () =>
-        (
-          await deps.getUserPrincipals({
-            userId: user.id,
-            role: user.role,
-            idOnTheSource: user.idOnTheSource,
-          })
-        ).map(({ principalType, principalId }) => ({
-          principalType,
-          principalId: principalId == null ? undefined : String(principalId),
-        })),
+      principals: principalsOf(deps.getUserPrincipals, user),
       config: getMarketplaceConfig(req.config?.config?.marketplace),
     };
   };
@@ -112,7 +93,7 @@ export function createMarketplaceInstallRouter(deps: MarketplaceInstallRouterDep
   router.get('/listings/:id/install', (req, res) =>
     respond(req, res, 'status', async (caller) => ({
       ok: true,
-      value: await service.status(caller.user.id, id(req)),
+      value: await service.status(caller, id(req)),
     })),
   );
 

@@ -24,6 +24,7 @@ export interface MarketplaceJobsDeps {
   onPromptDisabled?: (groupId: string) => Promise<unknown>;
   /** The ban middleware the routes mount; repair runs it for the install's user. */
   checkBan: Parameters<typeof createInstallBanCheck>[0];
+  checkPermission: InstallRepairDeps['checkPermission'];
   getUserPrincipals?: InstallRepairDeps['getUserPrincipals'];
   /** Takedown steps owned by other kinds (an MCP listing's server). */
   steps?: ListingJobRunnerDeps['steps'];
@@ -48,6 +49,8 @@ export function startMarketplaceJobs(
     db,
     installers,
     lock,
+    checkPermission: deps.checkPermission,
+    getRoleByName: deps.getRoleByName,
     getUserPrincipals: deps.getUserPrincipals,
     isBanned: createInstallBanCheck(deps.checkBan),
     buildRequest: createInstallRequestBuilder(deps),

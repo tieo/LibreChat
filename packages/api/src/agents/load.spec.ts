@@ -1,6 +1,7 @@
 import { EModelEndpoint, parseEphemeralAgentId } from 'librechat-data-provider';
 import type { LoadAgentDeps } from './load';
-import { loadEphemeralAgent } from './load';
+import { loadAgent, loadEphemeralAgent, withoutDisabledCopy } from './load';
+import { loadAddedAgent } from './added';
 import { resolveSender } from './sender';
 
 const deps: LoadAgentDeps = {
@@ -98,5 +99,28 @@ describe('loadEphemeralAgent → resolveSender parity', () => {
     });
     expect(sender).toBe('My Opus');
     expect(sender).toBe(parseEphemeralAgentId(agent?.id ?? '')?.sender);
+  });
+});
+
+describe('disabled Marketplace copies', () => {
+  const disabled = { id: 'agent_copy', marketplace: { disabled: true } };
+  const live = { id: 'agent_live', marketplace: { disabled: false } };
+
+  it('are treated as not found by every agent load path', async () => {
+    const req = { user: { id: 'user-1' }, config: {}, body: {} } as never;
+    const getAgent = (async ({ id }: { id: string }) =>
+      id === disabled.id ? { ...disabled } : { ...live }) as unknown as LoadAgentDeps['getAgent'];
+    const loaded = { ...deps, getAgent };
+    expect(await loadAgent({ req, agent_id: disabled.id } as never, loaded)).toBeNull();
+    expect(
+      await loadAddedAgent(
+        { req, conversation: { agent_id: disabled.id } } as never,
+        loaded as never,
+      ),
+    ).toBeNull();
+    expect(withoutDisabledCopy(disabled)).toBeNull();
+    expect(await loadAgent({ req, agent_id: live.id } as never, loaded)).toMatchObject({
+      id: live.id,
+    });
   });
 });

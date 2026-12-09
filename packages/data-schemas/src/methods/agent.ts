@@ -1464,7 +1464,8 @@ export function createAgentMethods(
         agentData.skills_enabled = false;
       }
     }
-    const { author: _author, ...versionData } = agentData;
+    /** Identity and the takedown flag are not part of an agent's history. */
+    const { author: _author, _id: _docId, marketplace: _marketplace, ...versionData } = agentData;
     const timestamp = new Date();
     const initialAgentData = {
       ...agentData,
@@ -1760,7 +1761,15 @@ export function createAgentMethods(
     const currentRevision = (currentAgent as (IAgent & { updatedAt: Date }) | null)?.updatedAt;
     if (currentAgent) {
       const currentObject = currentAgent.toObject() as unknown as Record<string, unknown>;
-      const { __v, _id, id: __id, versions, author: _author, ...versionData } = currentObject;
+      const {
+        __v,
+        _id,
+        id: __id,
+        versions,
+        author: _author,
+        marketplace: _marketplace,
+        ...versionData
+      } = currentObject;
       const { $push, $pull, $addToSet, $unset, ...directUpdates } = updateData;
 
       /** Self-heal: drop allowlist ids whose skill no longer exists in the
@@ -3275,6 +3284,8 @@ export function createAgentMethods(
     delete revertToVersion.versions;
     delete revertToVersion.author;
     delete revertToVersion.updatedBy;
+    /** A takedown flag is not part of an agent's history; a revert never clears it. */
+    delete revertToVersion.marketplace;
 
     /** Version snapshots can predate skill deletions; restoring one verbatim
      *  would resurrect dangling allowlist ids that scope the catalog to

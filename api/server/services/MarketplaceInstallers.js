@@ -1,6 +1,7 @@
 const { CacheKeys } = require('librechat-data-provider');
 const {
   createListingMCP,
+  createAgentInstaller,
   createSkillInstaller,
   createPromptInstaller,
   createInstallerRegistry,
@@ -14,8 +15,11 @@ const { getSkillManagementFileSaver } = require('~/server/services/Endpoints/age
 const { grantPermission, checkPermission } = require('~/server/services/PermissionService');
 const { getMCPManager, getMCPServersRegistry } = require('~/config');
 const { invalidateCachedTools, getAppConfig } = require('~/server/services/Config');
+const { createAgentForRequest, getAgentToolFilterDeps } = require('~/server/controllers/agents/v1');
+const { createMCPPermissionContext } = require('~/server/services/MCP');
 const { deleteSkillById } = require('~/server/services/Skills/deletion');
 const { getLogStores } = require('~/cache');
+const { domainParser } = require('~/server/services/ActionService');
 const { distributedLock } = require('~/cache/distributedLock');
 const db = require('~/models');
 
@@ -47,6 +51,14 @@ const installers = createInstallerRegistry([
     ...createSkillCacheHooks(getLogStores(CacheKeys.AUTH_USER_DOC)),
   }),
   createMCPServerInstaller({ listingMCP, checkPermission }),
+  createAgentInstaller({
+    ...db,
+    domainParser,
+    listingMCP,
+    grantPermission,
+    createAgent: createAgentForRequest,
+    toolFilterDeps: (req) => getAgentToolFilterDeps(req, createMCPPermissionContext(req)),
+  }),
 ]);
 
 module.exports = { installers, listingMCP };
