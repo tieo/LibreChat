@@ -140,6 +140,8 @@ export const marketplaceConfigSchema = z
         autoApprove: z.array(z.enum(LISTING_KINDS)).default(['prompt']),
         /** Lets a moderator approve their own listing; recorded as its own audit action. */
         allowSelfApproval: z.boolean().default(true),
+        /** Items per page of the review queue, the reported list and one listing's reports and reviews. */
+        queuePageSize: z.number().int().min(1).max(100).default(25),
       })
       .strict()
       .prefault({}),
