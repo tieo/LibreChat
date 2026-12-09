@@ -2,8 +2,8 @@ import { Types } from 'mongoose';
 import { ResourceType, PermissionBits, ListingErrorCodes } from 'librechat-data-provider';
 import type { InstallState } from 'librechat-data-provider';
 import type { Model } from 'mongoose';
+import type { IUser, IInstall, IListing, IListingVersion } from '~/types';
 import type { AclPrincipal, ListingPrincipal } from './listingBrowse';
-import type { IInstall, IListing, IListingVersion } from '~/types';
 import { toAcl } from './listingBrowse';
 
 type Id = string | Types.ObjectId;
@@ -117,6 +117,7 @@ export interface ListingInstallMethods {
    * `updatedAt` and, on a rise, `installsRaisedAt` for the popular walk. Returns the count.
    */
   recountListingInstalls: (listingId: Id) => Promise<number>;
+  setSkillState: (userId: Id, skillId: Id, active: boolean) => Promise<void>;
 }
 
 /** Lost compare-and-set rounds a recount retries before settling for its last read. */
@@ -366,6 +367,11 @@ export function createListingInstallMethods(
     return count;
   }
 
+  async function setSkillState(userId: Id, skillId: Id, active: boolean): Promise<void> {
+    const User = mongoose.models.User as Model<IUser>;
+    await User.updateOne({ _id: userId }, { $set: { [`skillStates.${skillId}`]: active } });
+  }
+
   return {
     getInstallableListing,
     getInstall,
@@ -376,5 +382,6 @@ export function createListingInstallMethods(
     deleteInstall,
     deleteUserInstalls,
     recountListingInstalls,
+    setSkillState,
   };
 }
