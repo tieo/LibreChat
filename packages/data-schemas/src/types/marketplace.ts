@@ -41,6 +41,7 @@ export interface IListing {
   promotedRank?: number;
   /** mcpServer only: the marketplace-owned server installs are granted on. */
   materializedId?: Types.ObjectId;
+  materializedVersion?: number;
   publishedAt?: Date;
   removedAt?: Date;
   removedReason?: string;

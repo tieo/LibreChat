@@ -119,8 +119,9 @@ export function createInstallRepair(deps: InstallRepairDeps): InstallRepair {
   async function exhaust(row: Row): Promise<void> {
     const listing = await deps.db.getListing(row.listingId);
     const installer = listing && deps.installers.get(listing.kind);
-    if (installer && (await installer.exists(row.targetId))) {
-      await installer.remove(row.targetId);
+    const target = { targetId: row.targetId, userId: row.userId, listingId: row.listingId };
+    if (installer && (await installer.exists(target))) {
+      await installer.remove(target);
     }
     await deps.db.setInstallState({
       id: row._id,

@@ -122,6 +122,12 @@ export interface ListingMethods {
   countOwnerListings: (ownerId: Id) => Promise<number>;
   countOwnerVersionsSince: (ownerId: Id, since: Date) => Promise<number>;
   detachListingSource: (source: { type: string; id: Id }) => Promise<number>;
+  /** Records the marketplace-owned MCP server a listing materialized. */
+  setListingMaterialized: (listingId: Id, serverId: Id) => Promise<void>;
+  /** Records the version the marketplace server now runs; only moves forward. */
+  setListingMaterializedVersion: (listingId: Id, version: number) => Promise<void>;
+  /** Records the tool names inspection saw on an approved MCP version. */
+  setListingVersionTools: (versionId: Id, tools: string[]) => Promise<void>;
   detachListingSources: (type: string, ids: Id[]) => Promise<number>;
   unlistOwnerListings: (userId: Id) => Promise<number>;
   saveListingBlobs: (
@@ -269,6 +275,30 @@ export function createListingMethods(mongoose: typeof import('mongoose')): Listi
     const ListingVersion = mongoose.models.ListingVersion as Model<IListingVersionDocument>;
     const query = ListingVersion.findOne({ _id: versionId, listingId });
     return (options?.primary ? query.read('primary') : query).lean<VersionRow>();
+  }
+
+  async function setListingMaterialized(listingId: Id, serverId: Id): Promise<void> {
+    const Listing = mongoose.models.Listing as Model<IListingDocument>;
+    await Listing.updateOne(
+      { _id: listingId, kind: 'mcpServer' },
+      { $set: { materializedId: new Types.ObjectId(serverId.toString()) } },
+    );
+  }
+
+  async function setListingMaterializedVersion(listingId: Id, version: number): Promise<void> {
+    const Listing = mongoose.models.Listing as Model<IListingDocument>;
+    await Listing.updateOne(
+      { _id: listingId, kind: 'mcpServer' },
+      { $max: { materializedVersion: version } },
+    );
+  }
+
+  async function setListingVersionTools(versionId: Id, tools: string[]): Promise<void> {
+    const ListingVersion = mongoose.models.ListingVersion as Model<IListingVersionDocument>;
+    await ListingVersion.updateOne(
+      { _id: versionId, kind: 'mcpServer', 'review.state': 'approved' },
+      { $set: { approvedTools: tools.slice(0, 500) } },
+    );
   }
 
   /** Cuts the next pending version of a listing; the number is monotonic per listing. */
@@ -568,6 +598,9 @@ export function createListingMethods(mongoose: typeof import('mongoose')): Listi
     countOwnerListings,
     countOwnerVersionsSince,
     detachListingSource,
+    setListingMaterialized,
+    setListingMaterializedVersion,
+    setListingVersionTools,
     detachListingSources,
     unlistOwnerListings,
     saveListingBlobs,

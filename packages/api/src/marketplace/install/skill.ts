@@ -289,7 +289,7 @@ export function createSkillInstaller(deps: SkillInstallDeps): MarketplaceInstall
   return {
     kind: 'skill',
     resourceType: ResourceType.SKILL,
-    async exists(targetId) {
+    async exists({ targetId }) {
       return (await deps.getSkillById(targetId)) != null;
     },
     async create(context) {
@@ -331,7 +331,7 @@ export function createSkillInstaller(deps: SkillInstallDeps): MarketplaceInstall
       }
       return sync(context);
     },
-    async remove(targetId) {
+    async remove({ targetId }) {
       await deps.deleteSkill(targetId);
     },
   };

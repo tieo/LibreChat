@@ -21,6 +21,8 @@ export interface MarketplaceJobsDeps {
   getUserById: Parameters<typeof createInstallRequestBuilder>[0]['getUserById'];
   /** Clears cached content of a prompt copy a takedown just disabled. */
   onPromptDisabled?: (groupId: string) => Promise<unknown>;
+  /** Takedown steps owned by other kinds (an MCP listing's server). */
+  steps?: ListingJobRunnerDeps['steps'];
 }
 
 /**
@@ -36,7 +38,7 @@ export function startMarketplaceJobs(
   startListingJobs(config, {
     db,
     lock,
-    steps: createCopyTakedownSteps(db, batchSize, deps.onPromptDisabled),
+    steps: { ...createCopyTakedownSteps(db, batchSize, deps.onPromptDisabled), ...deps.steps },
   } satisfies ListingJobRunnerDeps);
   startInstallRepair(config, {
     db,
