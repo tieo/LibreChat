@@ -1,16 +1,24 @@
 import { logger, COUNTED_INSTALL_STATES } from '@librechat/data-schemas';
-import { ListingErrorCodes, PermissionBits } from 'librechat-data-provider';
+import { ListingErrorCodes, PermissionBits, getMarketplaceConfig } from 'librechat-data-provider';
 import type {
   ListingErrorCode,
   TListingInstall,
   TMarketplaceConfig,
+  TListingRequirement,
 } from 'librechat-data-provider';
 import type { AllMethods, InstallRecord } from '@librechat/data-schemas';
-import type { InstallerRegistry, InstallContext, MarketplaceInstaller } from './types';
+import type {
+  InstallContext,
+  InstallerRegistry,
+  DependencyResult,
+  MarketplaceInstaller,
+} from './types';
 import type { PermissionParams } from '../publish/service';
 import type { DistributedLock } from '~/cache/lock';
+import type { ListingReadDeps } from '../read';
 import type { ServerRequest } from '~/types';
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { InstallPendingError } from './types';
 
 type Methods = Pick<
   AllMethods,
@@ -43,6 +51,24 @@ export interface InstallCaller {
   principals: Principals;
   config: TMarketplaceConfig;
 }
+
+/** The caller's principals for the visibility of a listing, resolved when first needed. */
+export const principalsOf =
+  (
+    getUserPrincipals: ListingReadDeps['getUserPrincipals'],
+    user: { id: string; role?: string; idOnTheSource?: string | null },
+  ): InstallCaller['principals'] =>
+  async () =>
+    (
+      await getUserPrincipals({
+        userId: user.id,
+        role: user.role,
+        idOnTheSource: user.idOnTheSource,
+      })
+    ).map(({ principalType, principalId }) => ({
+      principalType,
+      principalId: principalId == null ? undefined : String(principalId),
+    }));
 
 export type InstallResult =
   | { ok: true; value: TListingInstall }
@@ -111,12 +137,16 @@ export function toInstall(row: Row, version?: number, latest?: number): TListing
 }
 
 /** The caller's side of an install context: the request, the user, the listing and its kind. */
-export type SettleContext = Omit<InstallContext, 'targetId' | 'version'> & { kind: string };
+export type SettleContext = Omit<InstallContext, 'targetId' | 'version' | 'installDependency'> & {
+  kind: string;
+  /** The user's principals, for the visibility of a dependency; none means tenant-visible only. */
+  principals?: InstallCaller['principals'];
+};
 
 export interface InstallService {
   install: (caller: InstallCaller, listingId: string, key: string) => Promise<InstallResult>;
   update: (caller: InstallCaller, listingId: string) => Promise<InstallResult>;
-  status: (userId: string, listingId: string) => Promise<TListingInstall>;
+  status: (caller: InstallCaller, listingId: string) => Promise<TListingInstall>;
   uninstall: (
     caller: InstallCaller,
     listingId: string,
@@ -169,8 +199,22 @@ export function createInstallService(deps: InstallServiceDeps): InstallService {
       }
       current = 'pending';
     }
-    const context: InstallContext = { ...base, targetId, version };
-    const created = await installer.create(context);
+    const context: InstallContext = {
+      ...base,
+      targetId,
+      version,
+      installDependency: (listingId, minVersion) => dependency(base, row, listingId, minVersion),
+    };
+    let created: Awaited<ReturnType<typeof installer.create>>;
+    try {
+      created = await installer.create(context);
+    } catch (error) {
+      /** Not an outcome: the row stays as it is and the repair sweep tries again. */
+      if (error instanceof InstallPendingError) {
+        return current;
+      }
+      throw error;
+    }
     /** A takedown that landed while the copy was being made must not leave a usable copy. */
     const outcome =
       created.ok && (await db.getListing(row.listingId))?.state === 'removed'
@@ -241,9 +285,10 @@ export function createInstallService(deps: InstallServiceDeps): InstallService {
       requiredPermission,
     });
 
-  const base = (caller: InstallCaller, listingId: string, kind: string) => ({
+  const base = (caller: InstallCaller, listingId: string, kind: string): SettleContext => ({
     req: caller.req,
     user: caller.user,
+    principals: caller.principals,
     listingId,
     kind,
   });
@@ -263,12 +308,108 @@ export function createInstallService(deps: InstallServiceDeps): InstallService {
     return { ...base, ...extra };
   }
 
+  /**
+   * One dependency of a copy, installed for the same user through this service: an installed
+   * dependency at or above `minVersion` is left alone, an older one is updated, a missing one is
+   * installed under a key derived from the parent row, so a retry makes no second install. A
+   * dependency that is hidden, too old, itself an agent (no nesting) or that fails is
+   * `unavailable`, and the parent installs without it; one another request is still installing
+   * is `pending`, and the parent waits for it.
+   */
+  async function dependency(
+    parent: SettleContext,
+    row: Row,
+    listingId: string,
+    minVersion: number,
+  ): Promise<DependencyResult> {
+    const caller: InstallCaller = {
+      req: parent.req,
+      user: parent.user,
+      principals: parent.principals ?? (async () => []),
+      config: getMarketplaceConfig(parent.req.config?.config?.marketplace),
+    };
+    const [found, before] = await Promise.all([
+      db.getInstallableListing(listingId, {
+        userId: caller.user.id,
+        principals: caller.principals,
+      }),
+      db.getInstallStatus(caller.user.id, listingId),
+    ]);
+    let live = before.install?.state === 'active' || before.install?.state === 'needs_auth';
+    if (live && before.install) {
+      /** A row whose copy the user deleted is not installed: it falls through to install it again. */
+      const kind = found.ok ? found.value.listing.kind : (await db.getListing(listingId))?.kind;
+      const installer = kind ? deps.installers.get(kind) : undefined;
+      live =
+        !installer ||
+        (await installer.exists({
+          targetId: before.install.targetId,
+          userId: caller.user.id,
+          listingId,
+        }));
+    }
+    const old = live && (before.version ?? 0) < minVersion;
+    if (live && !old) {
+      return outcomeOf(toInstall(before.install as Row, before.version));
+    }
+    const usable =
+      found.ok && found.value.listing.kind !== 'agent' && found.value.version.version >= minVersion;
+    if (!usable) {
+      return { state: 'unavailable' };
+    }
+    const result = old
+      ? await service.update(caller, listingId)
+      : await service.install(caller, listingId, `dep:${row._id.toString()}:${listingId}`);
+    if (!result.ok) {
+      return { state: 'unavailable' };
+    }
+    return outcomeOf(result.value);
+  }
+
+  const DEPENDENCY_STATES: Record<string, DependencyResult['state']> = {
+    active: 'ready',
+    needs_auth: 'needs_auth',
+    pending: 'pending',
+  };
+  const outcomeOf = (install: TListingInstall): DependencyResult => ({
+    state: DEPENDENCY_STATES[install.state ?? ''] ?? 'unavailable',
+    ...(install.targetId && { targetId: install.targetId }),
+  });
+
+  /** Where each dependency of a version stands for the caller, for the install dialog. */
+  async function requirements(
+    caller: InstallCaller,
+    requires: Array<{ listingId: { toString(): string }; minVersion: number }>,
+  ): Promise<TListingRequirement[]> {
+    const viewer = { userId: caller.user.id, principals: caller.principals };
+    return Promise.all(
+      requires.map(async ({ listingId, minVersion }) => {
+        const id = listingId.toString();
+        const [found, status] = await Promise.all([
+          db.getInstallableListing(id, viewer),
+          db.getInstallStatus(caller.user.id, id),
+        ]);
+        const seen = found.ok
+          ? { kind: found.value.listing.kind, name: found.value.listing.card.name }
+          : {};
+        const live = status.install?.state === 'active' || status.install?.state === 'needs_auth';
+        let state: TListingRequirement['state'] = 'unavailable';
+        if (live && (status.version ?? 0) >= minVersion) {
+          state = 'installed';
+        } else if (found.ok && found.value.version.version >= minVersion) {
+          state = 'installable';
+        }
+        return { listingId: id, minVersion, state, ...seen };
+      }),
+    );
+  }
+
   async function view(row: Row): Promise<TListingInstall> {
     const status = await db.getInstallStatus(row.userId, row.listingId);
     return describe(status.install ?? row, status.version, status.latest?.version);
   }
 
-  return {
+  const service: InstallService = {
     settle,
 
     async install(caller, listingId, key) {
@@ -363,16 +504,25 @@ export function createInstallService(deps: InstallServiceDeps): InstallService {
           return fail(ListingErrorCodes.FORBIDDEN);
         }
         const files = (version.files ?? []).map(({ path, sha256 }) => ({ path, sha256 }));
-        const outcome = await installer.update({
-          ...base(caller, listingId, listing.kind),
-          targetId: target,
-          version: {
-            id: version._id.toString(),
-            version: version.version,
-            payload: version.payload,
-            files,
-          },
-        });
+        const settleBase = base(caller, listingId, listing.kind);
+        const outcome = await installer
+          .update({
+            ...settleBase,
+            targetId: target,
+            installDependency: (id, min) => dependency(settleBase, row, id, min),
+            version: {
+              id: version._id.toString(),
+              version: version.version,
+              payload: version.payload,
+              files,
+            },
+          })
+          .catch((error) => {
+            if (error instanceof InstallPendingError) {
+              return { ok: false, code: ListingErrorCodes.INSTALL_CONFLICT } as const;
+            }
+            throw error;
+          });
         if (!outcome.ok) {
           return fail(outcome.code as ListingErrorCode);
         }
@@ -401,19 +551,27 @@ export function createInstallService(deps: InstallServiceDeps): InstallService {
       );
     },
 
-    async status(userId, listingId) {
-      const status = await db.getInstallStatus(userId, listingId);
+    async status(caller, listingId) {
+      const [status, found] = await Promise.all([
+        db.getInstallStatus(caller.user.id, listingId),
+        db.getInstallableListing(listingId, {
+          userId: caller.user.id,
+          principals: caller.principals,
+        }),
+      ]);
+      const needs = found.ok ? (found.value.version.requires ?? []) : [];
+      const listed = needs.length > 0 ? { requirements: await requirements(caller, needs) } : {};
       if (!status.install) {
-        return { installed: false, updateAvailable: false };
+        return { installed: false, updateAvailable: false, ...listed };
       }
       const install = await describe(status.install, status.version, status.latest?.version);
       const installer = deps.installers.forResource(status.install.targetType);
-      const target = { targetId: status.install.targetId, userId, listingId };
+      const target = { targetId: status.install.targetId, userId: caller.user.id, listingId };
       /** A deleted copy is reported as not installed, so the client offers a reinstall; the row is left as is. */
       if (install.installed && installer && !(await installer.exists(target))) {
-        return { ...install, installed: false, updateAvailable: false };
+        return { ...install, installed: false, updateAvailable: false, ...listed };
       }
-      return install;
+      return { ...install, ...listed };
     },
 
     async uninstall(caller, listingId, options) {
@@ -454,4 +612,5 @@ export function createInstallService(deps: InstallServiceDeps): InstallService {
       );
     },
   };
+  return service;
 }

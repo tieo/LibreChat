@@ -21,6 +21,8 @@ export interface MarketplaceJobsDeps {
   getUserById: Parameters<typeof createInstallRequestBuilder>[0]['getUserById'];
   /** Clears cached content of a prompt copy a takedown just disabled. */
   onPromptDisabled?: (groupId: string) => Promise<unknown>;
+  checkPermission: InstallRepairDeps['checkPermission'];
+  getUserPrincipals?: InstallRepairDeps['getUserPrincipals'];
   /** Takedown steps owned by other kinds (an MCP listing's server). */
   steps?: ListingJobRunnerDeps['steps'];
 }
@@ -44,6 +46,9 @@ export function startMarketplaceJobs(
     db,
     installers,
     lock,
+    checkPermission: deps.checkPermission,
+    getRoleByName: deps.getRoleByName,
+    getUserPrincipals: deps.getUserPrincipals,
     buildRequest: createInstallRequestBuilder(deps),
     canInstall: createInstallAccessCheck(deps.getRoleByName),
   });

@@ -1,5 +1,6 @@
 import { logger, runAsSystem, tenantStorage } from '@librechat/data-schemas';
 import {
+  ListingErrorCodes,
   Permissions,
   PermissionTypes,
   getMarketplaceConfig,
@@ -11,8 +12,10 @@ import type { TMarketplaceConfigInput } from 'librechat-data-provider';
 import type { Request } from 'express';
 import type { InstallServiceDeps } from './service';
 import type { DistributedLock } from '~/cache/lock';
+import type { ListingReadDeps } from '../read';
 import type { ServerRequest } from '~/types';
-import { createInstallService, withInstallLock, installLockKey } from './service';
+import { principalsOf, withInstallLock, installLockKey, createInstallService } from './service';
+import { createInstallPermission } from './permission';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { checkAccess } from '~/middleware/access';
 
@@ -32,10 +35,15 @@ export interface InstallRepairDeps {
   db: Methods & InstallServiceDeps['db'];
   installers: InstallServiceDeps['installers'];
   lock: DistributedLock;
+  /** The live ACL check a dependency update makes on the user's copy, as the install route does. */
+  checkPermission: InstallServiceDeps['checkPermission'];
+  getRoleByName: (roleName: string, fieldsToSelect?: string | string[]) => Promise<IRole | null>;
   /** The request an installer needs to write files for this user: their identity and config. */
   buildRequest: (row: Row) => Promise<ServerRequest>;
   /** Whether the row's user may still install this kind: the `MARKETPLACE.USE` and kind checks the routes make. */
   canInstall: (req: ServerRequest, kind: string) => Promise<boolean>;
+  /** Resolves the user's principals, so a dependency shared with a group or role stays visible to the repair. */
+  getUserPrincipals?: ListingReadDeps['getUserPrincipals'];
   /** A pending row this old has no request still working on it. */
   staleMs?: number;
   /** Attempts before a row that never finishes is marked `failed`. */
@@ -58,12 +66,9 @@ export interface InstallRepair {
  * allocated before the copy, an interrupted install never leaves an untracked copy.
  */
 export function createInstallRepair(deps: InstallRepairDeps): InstallRepair {
-  /** Repair only finishes installs; it never updates or uninstalls, so no live ACL check runs, and its role gate is `canInstall` above. */
-  const service = createInstallService({
-    ...deps,
-    canInstall: async () => true,
-    checkPermission: async () => false,
-  });
+  /** Each dependency the repair installs is checked against the user's role, as the install route does. */
+  const permission = createInstallPermission(deps.getRoleByName);
+  const service = createInstallService({ ...deps, canInstall: permission });
   const defaults = getMarketplaceConfig().installRepair;
   const staleMs = deps.staleMs ?? defaults.staleMs;
   const maxAttempts = deps.maxAttempts ?? defaults.maxAttempts;
@@ -82,7 +87,9 @@ export function createInstallRepair(deps: InstallRepairDeps): InstallRepair {
     if (!getMarketplaceConfig(req.config?.config?.marketplace).kinds.includes(listing.kind)) {
       return;
     }
+    /** Marketplace access or the kind may have been lost since the request began: the copy is not made, and the row fails. */
     if (!(await deps.canInstall(req, listing.kind))) {
+      await exhaust(row, ListingErrorCodes.FORBIDDEN);
       return;
     }
     await service.settle(
@@ -91,6 +98,13 @@ export function createInstallRepair(deps: InstallRepairDeps): InstallRepair {
         kind: listing.kind,
         listingId: row.listingId,
         user: { id: row.userId, name: req.user?.name, tenantId: row.tenantId },
+        principals: deps.getUserPrincipals
+          ? principalsOf(deps.getUserPrincipals, {
+              id: row.userId,
+              role: req.user?.role,
+              idOnTheSource: (req.user as { idOnTheSource?: string } | undefined)?.idOnTheSource,
+            })
+          : undefined,
       },
       row,
       {
@@ -116,7 +130,7 @@ export function createInstallRepair(deps: InstallRepairDeps): InstallRepair {
     );
 
   /** A row out of attempts fails, and the copy an attempt may have left goes first. */
-  async function exhaust(row: Row): Promise<void> {
+  async function exhaust(row: Row, code: string = 'install_attempts_exhausted'): Promise<void> {
     const listing = await deps.db.getListing(row.listingId);
     const installer = listing && deps.installers.get(listing.kind);
     const target = { targetId: row.targetId, userId: row.userId, listingId: row.listingId };
@@ -127,7 +141,7 @@ export function createInstallRepair(deps: InstallRepairDeps): InstallRepair {
       id: row._id,
       state: 'failed',
       from: ['pending'],
-      error: { code: 'install_attempts_exhausted' },
+      error: { code },
     });
   }
 
@@ -266,11 +280,11 @@ export function createInstallRequestBuilder(deps: {
   getUserById: (
     id: string,
     select: string,
-  ) => Promise<{ role?: string; name?: string; username?: string } | null>;
+  ) => Promise<{ role?: string; name?: string; username?: string; idOnTheSource?: string } | null>;
 }): InstallRepairDeps['buildRequest'] {
   return async (row) => {
     const id = row.userId.toString();
-    const user = await deps.getUserById(id, 'role name username');
+    const user = await deps.getUserById(id, 'role name username idOnTheSource');
     const config = await deps.getAppConfig({
       role: user?.role,
       userId: id,
@@ -281,6 +295,7 @@ export function createInstallRequestBuilder(deps: {
         id,
         _id: id,
         role: user?.role,
+        idOnTheSource: user?.idOnTheSource,
         name: user?.name ?? user?.username,
         tenantId: row.tenantId,
       },

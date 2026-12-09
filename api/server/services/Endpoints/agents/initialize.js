@@ -2,6 +2,7 @@ const { logger } = require('@librechat/data-schemas');
 const { createContentAggregator, GraphNodeKeys } = require('@librechat/agents');
 const {
   resolveSender,
+  withoutDisabledCopy,
   createSessionReadTools,
   copyToolApprovalAdmissionMetadata,
   resolveRunConversation,
@@ -1353,7 +1354,7 @@ const initializeClientWithProvider = async ({
   };
 
   const loadViewableSubagent = createViewableSubagentLoader({
-    getAgent: (agentId) => db.getAgentWithVersionCount({ id: agentId }),
+    getAgent: (agentId) => db.getAgentWithVersionCount({ id: agentId }).then(withoutDisabledCopy),
     canView: (agent, agentId) => hasSubagentViewAccess(agent, agentId),
   });
 
@@ -1588,7 +1589,9 @@ const initializeClientWithProvider = async ({
     codeWorkspaceUnavailable,
   }) => {
     throwIfAborted(context.signal);
-    const agent = await waitForAbort(db.getAgentWithVersionCount({ id: agentId }), context.signal);
+    const agent = withoutDisabledCopy(
+      await waitForAbort(db.getAgentWithVersionCount({ id: agentId }), context.signal),
+    );
     return initializeLoadedSubagent({
       agent,
       agentId,
@@ -1781,7 +1784,9 @@ const initializeClientWithProvider = async ({
     if (skippedAgentIds.has(memberId)) return null;
     assertSubagentGraphRoom(memberId);
     subagentGraphIds.add(memberId);
-    const agent = await waitForAbort(db.getAgentWithVersionCount({ id: memberId }), signal);
+    const agent = withoutDisabledCopy(
+      await waitForAbort(db.getAgentWithVersionCount({ id: memberId }), signal),
+    );
     if (!agent || !(await hasSubagentViewAccess(agent, memberId, signal))) {
       skippedAgentIds.add(memberId);
       return null;
@@ -1828,7 +1833,9 @@ const initializeClientWithProvider = async ({
     isSkipped: (memberId) => skippedAgentIds.has(memberId),
     skip: (memberId) => skippedAgentIds.add(memberId),
     getAgent: (memberId, graphSignal) =>
-      waitForAbort(db.getAgentWithVersionCount({ id: memberId }), graphSignal),
+      waitForAbort(db.getAgentWithVersionCount({ id: memberId }), graphSignal).then(
+        withoutDisabledCopy,
+      ),
     canView: (agent, memberId, graphSignal) => hasSubagentViewAccess(agent, memberId, graphSignal),
     initialize: (input) => initializeMember({ ...input, pinned: true }),
     isFatal: (error, graphSignal) =>

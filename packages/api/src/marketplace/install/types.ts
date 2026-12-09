@@ -10,6 +10,24 @@ export interface InstallVersion {
   files: Array<{ path: string; sha256: string }>;
 }
 
+/**
+ * What installing a dependency came to: `ready` (installed at or above the version asked for),
+ * `needs_auth` (installed, waiting on the user's credentials), `pending` (another request is
+ * still installing it: the copy waits and retries) or `unavailable` (removed, hidden from the
+ * user, not installable, or failed; the copy leaves what needs it off).
+ */
+export interface DependencyResult {
+  state: 'ready' | 'needs_auth' | 'pending' | 'unavailable';
+  /** The installed copy, for kinds whose install makes one. */
+  targetId?: string;
+}
+
+/**
+ * Thrown by an installer that cannot finish yet for a reason that will pass (a dependency still
+ * installing). The row stays `pending` and the repair sweep retries, rather than failing it.
+ */
+export class InstallPendingError extends Error {}
+
 export interface InstallContext {
   req: ServerRequest;
   user: { id: string; name?: string; tenantId?: string };
@@ -17,6 +35,11 @@ export interface InstallContext {
   targetId: string;
   listingId: string;
   version: InstallVersion;
+  /**
+   * Runs another listing's install for the same user through the install service, idempotently,
+   * and returns where it ended. Offered to installers whose listing `requires` others.
+   */
+  installDependency: (listingId: string, minVersion: number) => Promise<DependencyResult>;
 }
 
 /**

@@ -1,0 +1,526 @@
+import { nanoid } from 'nanoid';
+import { Types } from 'mongoose';
+import {
+  ErrorTypes,
+  ResourceType,
+  PrincipalType,
+  AccessRoleIds,
+  isActionTool,
+  actionDelimiter,
+  openapiToFunction,
+  ListingErrorCodes,
+  validateAndParseOpenAPISpec,
+} from 'librechat-data-provider';
+import type { AgentContentCheckInput, GetAgentContentFiles } from '~/agents/content';
+import type { MarketplaceInstaller, InstallContext, InstallOutcome } from './types';
+import type { AgentPayload, AgentActionPayload } from '../kinds/agent';
+import type { AgentToolFilterDeps } from '~/agents/attachable';
+import type { CreateAgentResult } from '~/agents/creates';
+import type { PublishDeps } from '../publish';
+import type { ServerRequest } from '~/types';
+import type { ListingMCP } from '../mcp';
+import { checkActions, actionPolicyOf, mcpServerOf } from '../kinds/agent';
+import { checkActionContent } from '~/agents/actionContent';
+import { filterAttachableTools } from '~/agents/attachable';
+import { checkAgentContent } from '~/agents/content';
+import { InstallPendingError } from './types';
+
+/** The stored copy fields the installer reads. */
+interface StoredCopy {
+  id: string;
+  tools?: string[];
+  actions?: string[];
+  skills?: string[];
+}
+
+/** The non-secret auth fields an action carries; credentials live beside it, not inside. */
+/** Stored auth fields are loose strings; they are compared with the payload's as written. */
+type StoredAuth = { [K in keyof AgentActionPayload['auth']]?: string | null };
+
+const AUTH_FIELDS = [
+  'type',
+  'authorization_type',
+  'authorization_url',
+  'client_url',
+  'scope',
+  'custom_auth_header',
+  'token_exchange_method',
+] as const;
+
+const sameAuth = (stored: StoredAuth = {}, incoming: StoredAuth): boolean =>
+  AUTH_FIELDS.every((field) => (stored[field] || undefined) === (incoming[field] || undefined));
+
+/** A stored action of the copy; the credential fields are read only for their presence. */
+interface StoredAction {
+  action_id?: string;
+  metadata?: {
+    domain?: string;
+    raw_spec?: string;
+    auth?: StoredAuth;
+    api_key?: string;
+    oauth_client_id?: string;
+    oauth_client_secret?: string;
+  };
+}
+
+export interface AgentInstallDeps {
+  /** The shared creation service bound to the install's request: it validates the input, runs the tool authorization, recomputes `mcpServerNames` and grants the owner. */
+  createAgent: (
+    req: ServerRequest,
+    input: Record<string, unknown>,
+    fixed: Record<string, unknown>,
+  ) => Promise<CreateAgentResult>;
+  /** The create service's tool authorization collaborators for this request. */
+  toolFilterDeps: (req: ServerRequest) => AgentToolFilterDeps;
+  /** Tenant-scoped file lookup for the content check. */
+  getFiles: GetAgentContentFiles;
+  getAgent: (filter: { _id: string }) => Promise<StoredCopy | null>;
+  /** The copy's stored actions; secrets are only asked for to learn whether the user set them. */
+  getActions: (query: { agentId: string }, includeSensitive?: boolean) => Promise<StoredAction[]>;
+  updateAgent: (
+    filter: { id: string },
+    data: Record<string, unknown>,
+    options: { updatingUserId: string; forceVersion?: boolean; preserveMCPAccess?: boolean },
+  ) => Promise<unknown>;
+  deleteAgent: (filter: { id: string }) => Promise<unknown>;
+  updateAction: (
+    query: { actionId: string; agentId: string },
+    data: Record<string, unknown>,
+  ) => Promise<unknown>;
+  deleteAction: (query: { actionId: string; agentId: string }) => Promise<unknown>;
+  deleteActions: (query: { agentId: string }) => Promise<unknown>;
+  /** Encodes an action domain the way agent tool names and action references carry it. */
+  domainParser: (domain: string, inverse?: boolean) => Promise<string | undefined>;
+  listingMCP: Pick<ListingMCP, 'serverFor'>;
+  grantPermission: PublishDeps['grantPermission'];
+}
+
+/** A version action and the copy's stored action it updates. */
+interface Matched {
+  action: AgentActionPayload;
+  stored: StoredAction;
+}
+
+/** What the version's dependencies came to for this user. */
+interface Resolved {
+  /** Author's server name to the materialized server's name, for those that are available. */
+  servers: Map<string, string>;
+  skills: string[];
+  needsAuth: boolean;
+}
+
+const notAction = (tool: string) => !isActionTool(tool);
+
+const OPTIONAL_FIELDS = [
+  'description',
+  'instructions',
+  'model_parameters',
+  'artifacts',
+  'recursion_limit',
+  'hide_sequential_outputs',
+  'end_after_tools',
+] as const;
+
+/** Holds the actions' metadata and generated functions to the filters the action routes apply. */
+const actionsBlocked = (req: ServerRequest, actions: AgentActionPayload[]): boolean =>
+  !checkActionContent(
+    actions.map(({ domain, raw_spec, auth }) => ({ metadata: { domain, raw_spec, auth } })),
+    req.config?.filters,
+  ).ok;
+
+const contentCode = (code: string) =>
+  code === ErrorTypes.CONTENT_FILTER_BLOCK
+    ? ListingErrorCodes.CONTENT_BLOCKED
+    : ListingErrorCodes.INVALID;
+
+/** Writes the agent fields the version carries; everything else on the copy is the user's. */
+function fieldsOf(payload: AgentPayload, resolved: Resolved): Record<string, unknown> {
+  const tools: string[] = [];
+  for (const tool of payload.tools) {
+    const name = mcpServerOf(tool);
+    if (name == null || !payload.mcpServers.some((entry) => entry.name === name)) {
+      tools.push(tool);
+      continue;
+    }
+    const actual = resolved.servers.get(name);
+    if (actual) {
+      tools.push(`${tool.slice(0, tool.length - name.length)}${actual}`);
+    }
+  }
+  const optional = {
+    description: payload.description,
+    instructions: payload.instructions,
+    model_parameters: payload.model_parameters,
+    conversation_starters: payload.conversation_starters,
+    category: payload.category,
+    artifacts: payload.artifacts,
+    recursion_limit: payload.recursion_limit,
+    hide_sequential_outputs: payload.hide_sequential_outputs,
+    end_after_tools: payload.end_after_tools,
+  };
+  return {
+    name: payload.name,
+    provider: payload.provider,
+    model: payload.model,
+    tools,
+    ...Object.fromEntries(Object.entries(optional).filter(([, value]) => value !== undefined)),
+    ...(resolved.skills.length > 0 && {
+      skills: resolved.skills,
+      skills_enabled: true,
+      skills_scope: 'selected',
+    }),
+  };
+}
+
+/**
+ * An agent install is a new agent the installer owns, made through the shared creation service
+ * so tool authorization runs and `mcpServerNames` is recomputed. Dependencies install first,
+ * each as its own install; the copy's tool keys name the materialized server and its skills are
+ * the installer's own copies, and a dependency that is unavailable leaves what needs it off.
+ * Actions are recreated from the spec, domain and auth type with no credentials, so an install
+ * with an authenticated action, or a dependency waiting on the user's key, lands `needs_auth`.
+ */
+export function createAgentInstaller(deps: AgentInstallDeps): MarketplaceInstaller {
+  async function resolve(context: InstallContext): Promise<Resolved> {
+    const payload = context.version.payload as AgentPayload;
+    const resolved: Resolved = { servers: new Map(), skills: [], needsAuth: false };
+    let busy = false;
+    for (const entry of payload.mcpServers) {
+      const result = await context.installDependency(entry.listingId, entry.minVersion);
+      busy ||= result.state === 'pending';
+      if (result.state === 'unavailable' || result.state === 'pending') {
+        continue;
+      }
+      const server = await deps.listingMCP.serverFor(entry.listingId);
+      if (server) {
+        resolved.servers.set(entry.name, server.serverName);
+        resolved.needsAuth ||= result.state === 'needs_auth';
+      }
+    }
+    for (const entry of payload.skills) {
+      const result = await context.installDependency(entry.listingId, entry.minVersion);
+      busy ||= result.state === 'pending';
+      if (result.state !== 'unavailable' && result.state !== 'pending' && result.targetId) {
+        resolved.skills.push(result.targetId);
+      }
+    }
+    /** A dependency another request is still installing is not absent: the copy waits for it. */
+    if (busy) {
+      throw new InstallPendingError('dependency install in progress');
+    }
+    return resolved;
+  }
+
+  /** Validates an action's spec and domain, and names the tool keys its enabled operations make. */
+  async function operationsOf(
+    action: AgentActionPayload,
+  ): Promise<{ encoded: string; tools: string[] }> {
+    const parsed = validateAndParseOpenAPISpec(action.raw_spec);
+    const encoded = await deps.domainParser(action.domain, true);
+    if (!parsed.status || !parsed.spec || !encoded) {
+      throw Object.assign(new Error('action spec unavailable'), {
+        code: ListingErrorCodes.INVALID,
+      });
+    }
+    const selected = action.operations && new Set(action.operations);
+    const tools: string[] = [];
+    for (const { name } of openapiToFunction(parsed.spec as Parameters<typeof openapiToFunction>[0])
+      .functionSignatures) {
+      if (!selected || selected.has(name)) {
+        tools.push(`${name}${actionDelimiter}${encoded}`);
+      }
+    }
+    return { encoded, tools };
+  }
+
+  /** Adds actions to the copy from their spec, domain and auth type, with no credentials. */
+  async function addActions(
+    copy: StoredCopy,
+    actions: AgentActionPayload[],
+    userId: string,
+  ): Promise<void> {
+    if (actions.length === 0) {
+      return;
+    }
+    const refs: string[] = [];
+    const tools: string[] = [];
+    for (const action of actions) {
+      const operations = await operationsOf(action);
+      const actionId = nanoid();
+      await deps.updateAction(
+        { actionId, agentId: copy.id },
+        {
+          action_id: actionId,
+          agent_id: copy.id,
+          user: userId,
+          metadata: { domain: action.domain, raw_spec: action.raw_spec, auth: action.auth },
+        },
+      );
+      refs.push(`${operations.encoded}${actionDelimiter}${actionId}`);
+      tools.push(...operations.tools);
+    }
+    await deps.updateAgent(
+      { id: copy.id },
+      { tools: [...(copy.tools ?? []), ...tools], actions: [...(copy.actions ?? []), ...refs] },
+      { updatingUserId: userId, forceVersion: true, preserveMCPAccess: true },
+    );
+  }
+
+  /** Recreates the version's actions on a new copy, replacing what a crashed attempt left. */
+  async function writeActions(
+    copy: StoredCopy,
+    payload: AgentPayload,
+    userId: string,
+  ): Promise<void> {
+    if (payload.actions.length === 0 || (copy.actions?.length ?? 0) > 0) {
+      return;
+    }
+    await deps.deleteActions({ agentId: copy.id });
+    await addActions({ ...copy, actions: [] }, payload.actions, userId);
+  }
+
+  /**
+   * Writes the context's version onto an existing copy: fields, tools held to the create path's
+   * authorization, the skills the version still has, and `added` actions on top of `copy`'s.
+   */
+  async function refresh(
+    context: InstallContext,
+    copy: StoredCopy,
+    added: AgentActionPayload[],
+    resolved: Resolved,
+    resetActions: boolean,
+    /** Whether an action the copy already holds still waits on the user's credentials. */
+    pendingAuth = false,
+    /** The version's actions the copy already holds, reconciled here after every check passes. */
+    matched: Matched[] = [],
+  ): Promise<InstallOutcome> {
+    const { req, user, version } = context;
+    const payload = version.payload as AgentPayload;
+    const fields = fieldsOf(payload, resolved);
+    const content = await checkAgentContent({
+      filters: req.config?.filters,
+      user: req.user as AgentContentCheckInput['user'],
+      agentData: fields as AgentContentCheckInput['agentData'],
+      getFiles: deps.getFiles,
+    });
+    if (!content.ok) {
+      return { ok: false, code: contentCode(content.error.code) };
+    }
+    const names = new Set<string>();
+    const attachable = await filterAttachableTools(
+      fields.tools as string[],
+      deps.toolFilterDeps(req),
+      names,
+    );
+    /** Every spec is validated and every tool key named before the first write. */
+    const suffixes: string[] = [];
+    const fresh: string[] = [];
+    for (const { action } of matched) {
+      const operations = await operationsOf(action);
+      suffixes.push(`${actionDelimiter}${operations.encoded}`);
+      fresh.push(...operations.tools);
+    }
+    for (const action of added) {
+      await operationsOf(action);
+    }
+    for (const { action, stored } of matched) {
+      if (
+        stored.metadata?.raw_spec !== action.raw_spec ||
+        !sameAuth(stored.metadata?.auth, action.auth)
+      ) {
+        await deps.updateAction(
+          { actionId: stored.action_id as string, agentId: copy.id },
+          { 'metadata.raw_spec': action.raw_spec, 'metadata.auth': action.auth },
+        );
+      }
+    }
+    /**
+     * The matched actions' tools are rebuilt from the version's selections: every key under their
+     * domain is dropped first, so an operation the spec lost goes even when an earlier attempt
+     * already stored the new spec.
+     */
+    const tools = [
+      ...attachable,
+      ...new Set([
+        ...(copy.tools ?? []).filter(
+          (tool) => isActionTool(tool) && !suffixes.some((suffix) => tool.endsWith(suffix)),
+        ),
+        ...fresh,
+      ]),
+    ];
+    /** A field the new version leaves out is cleared, not kept from the old one. */
+    const absent = OPTIONAL_FIELDS.filter((field) => payload[field] === undefined);
+    /** Empty and enabled would mean the whole catalog, so a dropped skill dependency turns skills off. */
+    const unbound = resolved.skills.length === 0 && (copy.skills?.length ?? 0) > 0;
+    await deps.updateAgent(
+      { id: copy.id },
+      {
+        ...fields,
+        conversation_starters: payload.conversation_starters ?? [],
+        category: payload.category ?? 'general',
+        tools,
+        mcpServerNames: [...names],
+        ...(unbound && { skills: [], skills_enabled: false }),
+        ...(resetActions && { actions: [] }),
+        ...(absent.length > 0 && { $unset: Object.fromEntries(absent.map((f) => [f, ''])) }),
+      },
+      { updatingUserId: user.id, forceVersion: true },
+    );
+    await addActions({ ...copy, tools }, added, user.id);
+    return {
+      ok: true,
+      needsAuth:
+        resolved.needsAuth || pendingAuth || added.some((action) => action.auth.type !== 'none'),
+    };
+  }
+
+  /** Whether the user has supplied what the stored action authenticates with. */
+  const hasCredentials = ({ metadata }: StoredAction, type: string): boolean =>
+    type === 'oauth'
+      ? Boolean(metadata?.oauth_client_id && metadata.oauth_client_secret)
+      : Boolean(metadata?.api_key);
+
+  const needsCredentials = (payload: AgentPayload) =>
+    payload.actions.some((action) => action.auth.type !== 'none');
+
+  return {
+    kind: 'agent',
+    resourceType: ResourceType.AGENT,
+    async exists({ targetId }) {
+      return (await deps.getAgent({ _id: targetId })) != null;
+    },
+    async create(context): Promise<InstallOutcome> {
+      const { req, user, targetId, listingId, version } = context;
+      const payload = version.payload as AgentPayload;
+      /** The policy may have tightened since the version was approved. */
+      const refused = await checkActions(payload.actions, actionPolicyOf(req));
+      if (refused) {
+        return { ok: false, code: refused.code };
+      }
+      if (actionsBlocked(req, payload.actions)) {
+        return { ok: false, code: ListingErrorCodes.CONTENT_BLOCKED };
+      }
+      const resolved = await resolve(context);
+      const existing = await deps.getAgent({ _id: targetId });
+      let copy = existing;
+      if (!copy) {
+        const created = await deps.createAgent(req, fieldsOf(payload, resolved), {
+          _id: targetId,
+          marketplace: { listingId: new Types.ObjectId(listingId), disabled: false },
+        });
+        if (!created.ok) {
+          return { ok: false, code: contentCode(created.error.code) };
+        }
+        copy = created.value;
+      }
+      /**
+       * The creation service logs a failed owner grant instead of throwing. Granting again here
+       * (idempotent) lets a failure throw, which leaves the row pending for the repair sweep.
+       */
+      await Promise.all(
+        [
+          [ResourceType.AGENT, AccessRoleIds.AGENT_OWNER],
+          [ResourceType.REMOTE_AGENT, AccessRoleIds.REMOTE_AGENT_OWNER],
+        ].map(([resourceType, accessRoleId]) =>
+          deps.grantPermission({
+            principalType: PrincipalType.USER,
+            principalId: user.id,
+            resourceType,
+            resourceId: targetId,
+            accessRoleId,
+            grantedBy: user.id,
+          }),
+        ),
+      );
+      if (existing) {
+        /** A copy an earlier attempt left may hold another version, and its actions are not yet the user's. */
+        await deps.deleteActions({ agentId: existing.id });
+        const bare = { ...existing, actions: [], tools: (existing.tools ?? []).filter(notAction) };
+        return refresh(context, bare, payload.actions, resolved, true);
+      }
+      await writeActions(copy, payload, user.id);
+      return { ok: true, needsAuth: resolved.needsAuth || needsCredentials(payload) };
+    },
+    /**
+     * Applies the version's fields and tools, with the tools held to the create path's
+     * authorization for this user, and adds the actions the version has that the copy lacks
+     * (by domain). An action the copy holds keeps its credentials; its spec, auth type and tool
+     * keys are reconciled with the version on every update, so an interrupted one is repaired.
+     */
+    async update(context) {
+      const { req, targetId, version } = context;
+      const payload = version.payload as AgentPayload;
+      const copy = await deps.getAgent({ _id: targetId });
+      if (!copy) {
+        return { ok: false, code: ListingErrorCodes.NOT_FOUND };
+      }
+      /**
+       * An action document written before its reference reached the agent (a run that died between
+       * the two) is no action of the copy's: drop it so the version's action is added again.
+       */
+      const referenced = new Set(
+        (copy.actions ?? []).map((ref) => ref.split(actionDelimiter).pop()),
+      );
+      const stored = await deps.getActions({ agentId: copy.id }, true);
+      const kept: StoredAction[] = [];
+      for (const action of stored) {
+        if (action.action_id && !referenced.has(action.action_id)) {
+          await deps.deleteAction({ actionId: action.action_id, agentId: copy.id });
+        } else {
+          kept.push(action);
+        }
+      }
+      /**
+       * An action is the copy's own by its domain: one whose spec changed is updated in place, so
+       * the user's credentials stay and no second action appears beside it. Only an action with
+       * no counterpart is added.
+       */
+      const open = [...kept];
+      const added: AgentActionPayload[] = [];
+      const matched: Matched[] = [];
+      let waiting = false;
+      for (const action of payload.actions) {
+        const same = ({ metadata }: StoredAction) => metadata?.domain === action.domain;
+        const exact = open.findIndex(
+          (entry) => same(entry) && entry.metadata?.raw_spec === action.raw_spec,
+        );
+        const at = exact >= 0 ? exact : open.findIndex(same);
+        if (at < 0) {
+          added.push(action);
+          continue;
+        }
+        const [match] = open.splice(at, 1);
+        matched.push({ action, stored: match });
+        /** A credential the user has not supplied still blocks the copy, however the action got here. */
+        waiting ||= action.auth.type !== 'none' && !hasCredentials(match, action.auth.type);
+      }
+      /** Held to the policy again: a new spec, changed auth, or an operation the copy does not yet enable. */
+      const held = new Set(copy.tools ?? []);
+      const incoming = [...added];
+      for (const { action, stored } of matched) {
+        const changed =
+          stored.metadata?.raw_spec !== action.raw_spec ||
+          !sameAuth(stored.metadata?.auth, action.auth);
+        if (changed || (await operationsOf(action)).tools.some((tool) => !held.has(tool))) {
+          incoming.push(action);
+        }
+      }
+      const refused = await checkActions(incoming, actionPolicyOf(req));
+      if (refused) {
+        return { ok: false, code: refused.code };
+      }
+      if (actionsBlocked(req, incoming)) {
+        return { ok: false, code: ListingErrorCodes.CONTENT_BLOCKED };
+      }
+      const resolved = await resolve(context);
+      return refresh(context, copy, added, resolved, false, waiting, matched);
+    },
+    async remove({ targetId }) {
+      const copy = await deps.getAgent({ _id: targetId });
+      if (copy) {
+        await deps.deleteActions({ agentId: copy.id });
+        await deps.deleteAgent({ id: copy.id });
+      }
+    },
+  };
+}
