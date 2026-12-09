@@ -9,6 +9,7 @@ import type { AllMethods, InstallRecord } from '@librechat/data-schemas';
 import type { InstallerRegistry, InstallContext, MarketplaceInstaller } from './types';
 import type { PermissionParams } from '../publish/service';
 import type { DistributedLock } from '~/cache/lock';
+import type { ListingReadDeps } from '../read';
 import type { ServerRequest } from '~/types';
 import { getSafeErrorMetadata } from '~/utils/errors';
 
@@ -44,10 +45,66 @@ export interface InstallCaller {
   config: TMarketplaceConfig;
 }
 
+/** The caller's principals for the visibility of a listing, resolved when first needed. */
+export const principalsOf =
+  (
+    getUserPrincipals: ListingReadDeps['getUserPrincipals'],
+    user: { id: string; role?: string; idOnTheSource?: string | null },
+  ): InstallCaller['principals'] =>
+  async () =>
+    (
+      await getUserPrincipals({
+        userId: user.id,
+        role: user.role,
+        idOnTheSource: user.idOnTheSource,
+      })
+    ).map(({ principalType, principalId }) => ({
+      principalType,
+      principalId: principalId == null ? undefined : String(principalId),
+    }));
+
 export type InstallResult =
   | { ok: true; value: TListingInstall }
   | { ok: false; error: { code: ListingErrorCode } };
 
+/** Default for `marketplace.install.lockMs`. */
+export const INSTALL_LOCK_MS = 60_000;
+/** The lock one user's install of one listing runs under, shared by requests and the repair sweep. */
+export const installLockKey = (user: { id: string; tenantId?: string }, listingId: string) =>
+  `marketplace:install:${user.tenantId ?? ''}:${user.id}:${listingId.toLowerCase()}`;
+/**
+ * Runs `work` under the (user, listing) lock; a second run in flight gets `busy`. Installs and
+ * updates write files and can outlive the lock's expiry, so it is renewed while they run.
+ */
+export async function withInstallLock<T>(
+  lock: DistributedLock,
+  key: string,
+  work: () => Promise<T>,
+  busy: () => Promise<T>,
+  lockMs: number = INSTALL_LOCK_MS,
+): Promise<T> {
+  const token = await lock.acquire(key, lockMs);
+  if (!token) {
+    return busy();
+  }
+  const heartbeat = setInterval(
+    () => {
+      lock
+        .extend(key, token, lockMs)
+        .catch((error) =>
+          logger.warn('[marketplace] install lock renewal failed', getSafeErrorMetadata(error)),
+        );
+    },
+    Math.floor(lockMs / 3),
+  );
+  heartbeat.unref?.();
+  try {
+    return await work();
+  } finally {
+    clearInterval(heartbeat);
+    await lock.release(key, token).catch(() => false);
+  }
+}
 const fail = (code: ListingErrorCode) => ({ ok: false, error: { code } }) as const;
 const counted = (state: string): boolean =>
   (COUNTED_INSTALL_STATES as readonly string[]).includes(state);
@@ -181,40 +238,16 @@ export function createInstallService(deps: InstallServiceDeps): InstallService {
     return state;
   }
 
-  /** Runs `work` under the (user, listing) lock; a second run in flight sees the row as it is. */
-  async function locked<T>(
+  const locked = <T>(
     key: string,
     lockMs: number,
     work: () => Promise<T>,
     busy: () => Promise<T>,
-  ): Promise<T> {
-    const token = await deps.lock.acquire(key, lockMs);
-    if (!token) {
-      return busy();
-    }
-    /** Installs and updates write files and can outlive the lock's expiry, so it is renewed while they run. */
-    const heartbeat = setInterval(
-      () => {
-        deps.lock
-          .extend(key, token, lockMs)
-          .catch((error) =>
-            logger.warn('[marketplace] install lock renewal failed', getSafeErrorMetadata(error)),
-          );
-      },
-      Math.floor(lockMs / 3),
-    );
-    heartbeat.unref?.();
-    try {
-      return await work();
-    } finally {
-      clearInterval(heartbeat);
-      await deps.lock.release(key, token).catch(() => false);
-    }
-  }
+  ): Promise<T> => withInstallLock(deps.lock, key, work, busy, lockMs);
 
   /** The id is lowercased so the two spellings of one listing id share a lock. */
   const lockKey = (caller: InstallCaller, listingId: string) =>
-    `marketplace:install:${caller.user.tenantId ?? ''}:${caller.user.id}:${listingId.toLowerCase()}`;
+    installLockKey(caller.user, listingId);
 
   /** Install rows say who made the copy, not what the user may still do to it: the ACL is read live. */
   const can = (caller: InstallCaller, row: Row, requiredPermission: number) =>
