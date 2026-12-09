@@ -101,6 +101,8 @@ export const ListingErrorCodes = {
   LIMIT_REACHED: 'LISTING_LIMIT_REACHED',
   /** The listing names a latest version whose row is missing, so the baseline is unknown. */
   BASELINE_MISSING: 'LISTING_BASELINE_MISSING',
+  /** A version's MCP server could not be inspected or stored, so it was not approved. */
+  SERVER_UNAVAILABLE: 'LISTING_SERVER_UNAVAILABLE',
 } as const;
 export type ListingErrorCode = (typeof ListingErrorCodes)[keyof typeof ListingErrorCodes];
 

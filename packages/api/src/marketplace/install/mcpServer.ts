@@ -1,0 +1,74 @@
+import { ResourceType, PermissionBits, ListingErrorCodes } from 'librechat-data-provider';
+import type { MarketplaceInstaller, InstallTarget } from './types';
+import type { MCPServerPayload } from '../kinds/mcpServer';
+import type { PermissionParams } from '../publish/service';
+import type { ListingMCP } from '../mcp';
+
+export interface MCPServerInstallDeps {
+  listingMCP: Pick<ListingMCP, 'serverFor' | 'current' | 'grant' | 'revoke'>;
+  /** The ACL check: whether the user holds VIEW on the server. */
+  checkPermission: (params: PermissionParams) => Promise<boolean>;
+}
+
+/**
+ * Installing an MCP listing gives the user VIEW on the listing's marketplace-owned server, which
+ * only the marketplace writes. The user then connects with their own credentials, so an install
+ * whose payload needs a key or a sign-in lands `needs_auth`. Updates follow the server itself.
+ */
+const needsAuth = (payload: Partial<MCPServerPayload>, requiresOAuth?: boolean): boolean =>
+  payload.apiKey != null || payload.oauth != null || requiresOAuth === true;
+
+export function createMCPServerInstaller(deps: MCPServerInstallDeps): MarketplaceInstaller {
+  const serverOf = async (target: InstallTarget) => deps.listingMCP.serverFor(target.listingId);
+  return {
+    kind: 'mcpServer',
+    resourceType: ResourceType.MCPSERVER,
+    sharedTarget: true,
+    async exists(target) {
+      const server = await serverOf(target);
+      return server
+        ? deps.checkPermission({
+            userId: target.userId,
+            resourceType: ResourceType.MCPSERVER,
+            resourceId: server.id,
+            requiredPermission: PermissionBits.VIEW,
+          })
+        : false;
+    },
+    async create(context) {
+      const server = await deps.listingMCP.current(context.listingId);
+      /** A server still on an older config would record this version as applied when it is not. */
+      if (!server || server.behind) {
+        return { ok: false, code: ListingErrorCodes.SERVER_UNAVAILABLE };
+      }
+      await deps.listingMCP.grant(server.id, server.serverName, context.user.id);
+      const payload = context.version.payload as Partial<MCPServerPayload>;
+      return { ok: true, needsAuth: needsAuth(payload, server.requiresOAuth) };
+    },
+    /**
+     * The shared server follows approvals; an update repairs it first if an approval's commit
+     * failed. A version that needs credentials moves an install that did not need them to
+     * `needs_auth`; an install already in that state stays there, so an update never asks a
+     * connected user to sign in again.
+     */
+    async update(context) {
+      const server = await deps.listingMCP.current(context.listingId);
+      /** The install keeps its recorded version until the server's repair succeeds. */
+      if (!server || server.behind) {
+        return { ok: false, code: ListingErrorCodes.SERVER_UNAVAILABLE };
+      }
+      const payload = context.version.payload as Partial<MCPServerPayload>;
+      return { ok: true, needsAuth: needsAuth(payload, server.requiresOAuth) };
+    },
+    async describe(target) {
+      const server = await serverOf(target);
+      return server ? { serverName: server.serverName } : {};
+    },
+    async remove(target) {
+      const server = await serverOf(target);
+      if (server) {
+        await deps.listingMCP.revoke(server.id, server.serverName, target.userId);
+      }
+    },
+  };
+}
