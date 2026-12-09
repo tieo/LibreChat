@@ -6,10 +6,16 @@ import { ResourceType, PermissionBits } from 'librechat-data-provider';
 import type { TListingDetail, TListingReview, ListingState } from 'librechat-data-provider';
 import type { TranslationKeys } from '~/hooks';
 import type { Intent } from './InstallDialog';
-import { useListingQuery, useListingInstallQuery, useListingReviewsQuery } from '~/data-provider';
+import {
+  useGetStartupConfig,
+  useListingQuery,
+  useListingInstallQuery,
+  useListingReviewsQuery,
+} from '~/data-provider';
 import { useAuthContext, useLocalize, useResourcePermissions } from '~/hooks';
 import { MARKETPLACE_V2_PATH } from '~/components/Workspace/paths';
 import { GenericGrantAccessDialog } from '~/components/Sharing';
+import ModerationActions, { JobStatus } from './Review/Actions';
 import { usePublishAccess } from './Publish';
 import InstallDialog from './InstallDialog';
 import { KINDS, formatCount } from './meta';
@@ -111,6 +117,8 @@ function Body({ detail }: { detail: TListingDetail }) {
   const { listing, version, versions } = detail;
   const [intent, setIntent] = useState<Intent | null>(null);
   const [reporting, setReporting] = useState(false);
+  const { data: config } = useGetStartupConfig();
+  const moderator = config?.marketplaceModerator === true;
   const status = useListingInstallQuery(listing.id);
   const installed = status.data?.installed === true;
   const offered = listing.state === 'published';
@@ -194,8 +202,18 @@ function Body({ detail }: { detail: TListingDetail }) {
           >
             <Flag className="size-4" aria-hidden="true" />
           </Button>
+          {(moderator || isOwner) && (
+            <ModerationActions
+              id={listing.id}
+              name={listing.card.name}
+              slug={listing.slug}
+              state={listing.state}
+              moderator={moderator}
+            />
+          )}
         </div>
       </header>
+      {moderator && <JobStatus id={listing.id} enabled={listing.state === 'removed'} />}
       {status.isError && (
         <Alert variant="error">
           <span>{localize('com_marketplace_error_install_status')}</span>
