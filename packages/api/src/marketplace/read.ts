@@ -26,6 +26,7 @@ import { getSafeErrorMetadata } from '~/utils/errors';
 import { sendFailure } from './http';
 
 export interface ListingReadDeps extends ListingBrowseMethods {
+  getInstalledListingIds: (userId: string, listingIds: string[]) => Promise<Set<string>>;
   getUserPrincipals: (params: {
     userId: string;
     role?: string | null;
@@ -43,15 +44,21 @@ const iso = (date?: Date | string): string | undefined =>
 
 /**
  * Maps rows to the response shape. The source resource, the materialized server and search
- * tokens are never selected, so none of them can reach a response. Per-viewer decorations that
- * arrive with installs (link 5) attach here, from one batched read started beside the authors.
+ * tokens are never selected, so none of them can reach a response. The viewer's `installed` flag
+ * comes from one batched read, started beside the author read.
  */
 async function toSummaries(
   deps: ListingReadDeps,
   rows: ListingRow[],
   viewerId: string,
 ): Promise<TListingSummary[]> {
-  const authors = await deps.getListingAuthors(rows.map((row) => row.ownerId));
+  const [authors, installed] = await Promise.all([
+    deps.getListingAuthors(rows.map((row) => row.ownerId)),
+    deps.getInstalledListingIds(
+      viewerId,
+      rows.map((row) => row._id.toString()),
+    ),
+  ]);
   return rows.map((row) => {
     const owner = row.ownerId.toString();
     const author = authors.get(owner);
@@ -67,6 +74,7 @@ async function toSummaries(
       ...(row.latestVersion !== undefined && { version: row.latestVersion }),
       promoted: row.promoted === true,
       mine: owner === viewerId,
+      installed: installed.has(row._id.toString()),
       ...(row.publishedAt && { publishedAt: iso(row.publishedAt) }),
       ...(row.updatedAt && { updatedAt: iso(row.updatedAt) }),
     };

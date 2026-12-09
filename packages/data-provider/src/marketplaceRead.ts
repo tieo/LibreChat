@@ -38,6 +38,8 @@ export interface TListingSummary {
   promoted: boolean;
   /** Whether the caller owns this listing. */
   mine: boolean;
+  /** Whether the caller has this listing installed. */
+  installed?: boolean;
   publishedAt?: string;
   updatedAt?: string;
 }
