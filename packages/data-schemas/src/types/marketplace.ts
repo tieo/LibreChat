@@ -63,6 +63,8 @@ export interface ListingVersionReview {
   at?: Date;
   notes?: string;
   selfApproved: boolean;
+  /** Set while an approval moves the listing; one left behind marks an interrupted approval. */
+  landing?: boolean;
 }
 
 export interface ListingVersionScan {
