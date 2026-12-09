@@ -6,6 +6,7 @@ import { createModels, createMethods, tenantStorage } from '@librechat/data-sche
 import { Permissions, PrincipalType, ResourceType, PermissionTypes } from 'librechat-data-provider';
 import type { NextFunction, Request, Response } from 'express';
 import type { MarketplaceRequest } from './http';
+import { createInstallerRegistry } from './install';
 import { createMarketplaceRouter } from './router';
 import { createKindRegistry } from './kinds';
 
@@ -41,6 +42,7 @@ function app() {
       hasCapability: async () => false,
       db: methods,
       kinds: createKindRegistry([]),
+      installers: createInstallerRegistry([]),
       checkPermission: async () => false,
       grantPermission: async () => undefined,
       limiter: { limiterCache: () => undefined, removePorts: () => undefined },
@@ -96,6 +98,7 @@ beforeEach(() => {
 afterEach(async () => {
   await mongoose.models.Listing.deleteMany({});
   await mongoose.models.ListingVersion.deleteMany({});
+  await mongoose.models.Install.deleteMany({});
   await mongoose.models.AclEntry.deleteMany({});
 });
 
@@ -143,6 +146,7 @@ describe('marketplace read router', () => {
     expect(count('listings')).toBeLessThanOrEqual(2);
     expect(count('aclentries')).toBeLessThanOrEqual(1);
     expect(count('users')).toBeLessThanOrEqual(1);
+    expect(count('installs')).toBeLessThanOrEqual(1);
   });
 
   it('serves a visible slug within three queries and hides the rest as not found', async () => {
