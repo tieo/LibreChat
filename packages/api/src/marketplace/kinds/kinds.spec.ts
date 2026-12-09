@@ -1,0 +1,176 @@
+import { createSkillKind, createKindRegistry, projectSkill, projectPrompt } from './index';
+import { widensCapabilities } from './types';
+import { scanListingContent } from '../scan';
+
+const SECRET = 'sk-proj-abcdefghijklmnopqrstuvwxyz0123456789';
+
+describe('projectors', () => {
+  it('keep secrets in slots the allowlist does not name out of the payload', () => {
+    const skill = projectSkill({
+      skill: {
+        name: 'code-review',
+        description: 'Reviews a diff.',
+        body: 'Read the diff.',
+        ...{
+          frontmatter: { 'x-note': SECRET },
+          displayTitle: SECRET,
+          authorName: SECRET,
+          sourceMetadata: { token: SECRET },
+        },
+      },
+      files: [
+        {
+          row: {
+            relativePath: 'notes.md',
+            bytes: 5,
+            ...{ filepath: `/uploads/${SECRET}`, storageKey: SECRET, file_id: SECRET },
+          },
+          text: 'notes',
+        },
+      ],
+    });
+    const prompt = projectPrompt({
+      name: 'Release notes',
+      category: 'writing',
+      productionPrompt: { prompt: 'Summarize.', type: 'text' },
+      ...{ oneliner: SECRET, authorName: SECRET, author: SECRET, sourceProjectId: SECRET },
+    });
+    expect(skill.ok && prompt.ok).toBe(true);
+    expect(JSON.stringify([skill, prompt])).not.toContain(SECRET);
+  });
+
+  it('hard-blocks a key in a skill body with the field path and never the value', () => {
+    const projected = projectSkill({
+      skill: { name: 'leaky', description: 'x', body: `Use ${SECRET}` },
+      files: [],
+    });
+    if (!projected.ok) {
+      throw new Error('projection failed');
+    }
+    const scan = scanListingContent(projected.value.payload, projected.value.files);
+    expect(scan.blocked).toEqual([{ path: 'payload.body', rule: 'api-key' }]);
+    expect(JSON.stringify(scan)).not.toContain(SECRET);
+  });
+
+  it('never echoes a secret that appears in a file name', () => {
+    const scan = scanListingContent({}, [{ path: `${SECRET}.txt`, text: `Use ${SECRET}` }]);
+    expect(scan.blocked).toEqual([{ path: 'files[0]', rule: 'api-key' }]);
+    expect(JSON.stringify(scan)).not.toContain(SECRET);
+  });
+
+  it('blocks a URL password but lets a bare username through', () => {
+    const scan = (text: string) => scanListingContent({ text }, []).blocked;
+    expect(scan('clone https://user:hunter2@host.example/repo')).toEqual([
+      { path: 'payload.text', rule: 'url-credentials' },
+    ]);
+    expect(scan('clone ssh://git@github.com/org/repo.git')).toEqual([]);
+    expect(scan('clone https://git@host.example/repo')).toEqual([]);
+  });
+});
+
+describe('credential parameters', () => {
+  const scan = (text: string) => scanListingContent({ text }, []).blocked.length;
+
+  it('exempts only complete placeholders, not a literal starting with $', () => {
+    expect(scan('https://h.example/x?password=${PASSWORD}&a=1')).toBe(0);
+    expect(scan('https://h.example/x?token={{token}}')).toBe(0);
+    expect(scan('https://h.example/x?key=<your-key>')).toBe(0);
+    expect(scan('https://h.example/x?password=$uperSecret123')).toBe(1);
+    expect(scan('https://h.example/x?password=${A}tail')).toBe(1);
+    expect(scan('https://h.example/x?password=%24%7BPASSWORD%7D')).toBe(0);
+    expect(scan('https://h.example/x?password=%24%7BA%7Dtail')).toBe(1);
+  });
+});
+
+describe('content limits', () => {
+  it('blocks a secret used as an object key without echoing it', () => {
+    const scan = scanListingContent({ env: { [SECRET]: 'x' } }, []);
+    expect(scan.blocked).toEqual([{ path: 'payload.env.[redacted]', rule: 'api-key' }]);
+    expect(JSON.stringify(scan)).not.toContain(SECRET);
+  });
+
+  it('scans long runs of scheme and token characters in linear time', () => {
+    const started = Date.now();
+    for (const text of ['a-'.repeat(40_000), 'eyJ-'.repeat(20_000)]) {
+      expect(scanListingContent({ text }, []).blocked).toEqual([]);
+    }
+    expect(Date.now() - started).toBeLessThan(500);
+  });
+
+  it('scans repeated encoded placeholders in bounded time', () => {
+    const started = Date.now();
+    const text = '?key=%7B'.repeat(40_000) + '%7D';
+    expect(scanListingContent({ text }, []).blocked).toEqual([
+      { path: 'payload.text', rule: 'url-credential-param' },
+    ]);
+    expect(Date.now() - started).toBeLessThan(1000);
+  });
+
+  it('bounds a prompt by the configured length', () => {
+    const source = { name: 'Long', category: '', productionPrompt: { prompt: 'x'.repeat(10) } };
+    expect(projectPrompt(source, { maxPromptLength: 9 })).toMatchObject({ ok: false });
+    expect(projectPrompt(source, { maxPromptLength: 10 })).toMatchObject({ ok: true });
+  });
+});
+
+describe('skill capabilities', () => {
+  const kind = createSkillKind({
+    getSkillById: async () => null,
+    listSkillFiles: async () => [],
+    readSkillFile: async () => Buffer.alloc(0),
+  });
+  const derive = (fields: Record<string, unknown>, files: Array<Record<string, unknown>> = []) => {
+    const projected = projectSkill({
+      skill: { name: 'a-skill', description: 'x', body: '', ...fields },
+      files: files.map((row) => ({ row: row as never, text: '' })),
+    });
+    if (!projected.ok) {
+      throw new Error('projection failed');
+    }
+    return kind.capabilities(projected.value);
+  };
+
+  it('derives allowedTools, alwaysApply, modelInvocation and executableFiles', () => {
+    expect(derive({ allowedTools: ['Bash(git add:*)'], alwaysApply: true })).toEqual([
+      'allowedTools:Bash(git%20add%3A*)',
+      'alwaysApply',
+      'modelInvocation',
+    ]);
+    expect(
+      derive({ disableModelInvocation: true }, [
+        { relativePath: 'run.sh', bytes: 0, isExecutable: true },
+      ]),
+    ).toEqual(['executableFiles']);
+  });
+
+  it('refuses more bundled files than the configured cap', async () => {
+    const files = [
+      { relativePath: 'a.md', bytes: 1 },
+      { relativePath: 'b.md', bytes: 1 },
+    ];
+    const capped = createSkillKind({
+      getSkillById: async () => ({ name: 'a-skill', description: 'x', body: '' }),
+      listSkillFiles: async () => files,
+      readSkillFile: async () => Buffer.from('x'),
+    });
+    const load = (maxFiles: number) =>
+      capped.load(
+        { req: {} as never, limits: { maxFileBytes: 10, maxVersionBytes: 10, maxFiles } },
+        'id',
+      );
+    expect(await load(1)).toMatchObject({
+      ok: false,
+      error: { code: 'LISTING_VERSION_TOO_LARGE' },
+    });
+    expect(await load(2)).toMatchObject({ ok: true });
+  });
+
+  it('treats any new capability against the approved version as widening', () => {
+    expect(widensCapabilities(['modelInvocation'], ['modelInvocation', 'alwaysApply'])).toBe(false);
+    expect(widensCapabilities(['modelInvocation', 'alwaysApply'], ['modelInvocation'])).toBe(true);
+  });
+
+  it('resolves a kind by its resource type', () => {
+    expect(createKindRegistry([kind]).forResource('skill')?.kind).toBe('skill');
+  });
+});
