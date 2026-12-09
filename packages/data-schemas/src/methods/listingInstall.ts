@@ -2,7 +2,7 @@ import { Types } from 'mongoose';
 import { ResourceType, PermissionBits, ListingErrorCodes } from 'librechat-data-provider';
 import type { InstallState } from 'librechat-data-provider';
 import type { Model } from 'mongoose';
-import type { IUser, IInstall, IListing, IListingVersion } from '~/types';
+import type { IUser, IInstall, IListing, IPromptGroup, IListingVersion } from '~/types';
 import type { AclPrincipal, ListingPrincipal } from './listingBrowse';
 import { toAcl } from './listingBrowse';
 
@@ -118,10 +118,47 @@ export interface ListingInstallMethods {
    */
   recountListingInstalls: (listingId: Id) => Promise<number>;
   setSkillState: (userId: Id, skillId: Id, active: boolean) => Promise<void>;
+  /** Installs of a listing by `_id`, after `after`. */
+  listInstallsAfter: (params: {
+    listingId: Id;
+    after?: string;
+    limit: number;
+  }) => Promise<InstallRow[]>;
+  /**
+   * Flags one batch of a listing's copies disabled, found by their own `marketplace.listingId`
+   * so a copy whose install row is gone (uninstalled, copy kept) is reached too. Returns the last
+   * copy `_id` it flagged, or `null` when none is left after `after`.
+   */
+  disableListingCopies: (params: {
+    listingId: Id;
+    targetType: ResourceType;
+    after?: string;
+    limit: number;
+  }) => Promise<{ last: string; ids: string[] } | null>;
+  setInstallsDisabled: (ids: Id[]) => Promise<void>;
+  /** System work: claims the oldest stale pending row that still has attempts left. */
+  claimStaleInstall: (params: { before: Date; maxAttempts: number }) => Promise<InstallRow | null>;
+  /** Gives back the attempt a claim took, for a row whose repair did not run. */
+  releaseInstallAttempt: (id: Id) => Promise<void>;
+  /**
+   * System work: stale pending rows out of attempts. They are left `pending` so the caller can
+   * remove any copy before it marks them failed.
+   */
+  listExhaustedInstalls: (params: {
+    before: Date;
+    maxAttempts: number;
+    limit: number;
+  }) => Promise<InstallRow[]>;
 }
 
 /** Lost compare-and-set rounds a recount retries before settling for its last read. */
 const RECOUNT_ATTEMPTS = 5;
+/** The collections whose copies carry a `marketplace` flag. */
+const COPY_MODELS: Partial<Record<ResourceType, string>> = {
+  [ResourceType.PROMPTGROUP]: 'PromptGroup',
+  [ResourceType.SKILL]: 'Skill',
+};
+
 const NOT_FOUND = { ok: false, error: { code: ListingErrorCodes.NOT_FOUND } } as const;
 
 export function createListingInstallMethods(
@@ -194,11 +231,12 @@ export function createListingInstallMethods(
       return new Set();
     }
     const rows = await Install()
-      .find({ userId, listingId: { $in: listingIds } }, { listingId: 1, state: 1 })
-      .lean<Array<Pick<IInstall, 'listingId' | 'state'>>>();
-    return new Set(
-      rows.filter((row) => row.state !== 'failed').map((row) => row.listingId.toString()),
-    );
+      .find(
+        { userId, listingId: { $in: listingIds }, state: { $in: ['active', 'needs_auth'] } },
+        { listingId: 1 },
+      )
+      .lean<Array<Pick<IInstall, 'listingId'>>>();
+    return new Set(rows.map((row) => row.listingId.toString()));
   }
 
   async function getInstallStatus(userId: Id, listingId: Id): Promise<InstallStatusRecord> {
@@ -372,6 +410,103 @@ export function createListingInstallMethods(
     await User.updateOne({ _id: userId }, { $set: { [`skillStates.${skillId}`]: active } });
   }
 
+  async function listInstallsAfter(params: {
+    listingId: Id;
+    after?: string;
+    limit: number;
+  }): Promise<InstallRow[]> {
+    const after = params.after ? toId(params.after) : null;
+    return Install()
+      .find({ listingId: params.listingId, ...(after && { _id: { $gt: after } }) })
+      .sort({ _id: 1 })
+      .limit(params.limit)
+      .lean<InstallRow[]>();
+  }
+
+  async function disableListingCopies(params: {
+    listingId: Id;
+    targetType: ResourceType;
+    after?: string;
+    limit: number;
+  }): Promise<{ last: string; ids: string[] } | null> {
+    const name = COPY_MODELS[params.targetType];
+    const after = params.after ? toId(params.after) : null;
+    if (!name) {
+      return null;
+    }
+    const model = mongoose.models[name] as Model<{ marketplace?: IPromptGroup['marketplace'] }>;
+    const rows = await model
+      .find(
+        { 'marketplace.listingId': params.listingId, ...(after && { _id: { $gt: after } }) },
+        { _id: 1 },
+      )
+      .sort({ _id: 1 })
+      .limit(params.limit)
+      .lean<Array<{ _id: Types.ObjectId }>>();
+    if (rows.length === 0) {
+      return null;
+    }
+    await model.updateMany(
+      { _id: { $in: rows.map((row) => row._id) } },
+      { $set: { 'marketplace.disabled': true } },
+      { timestamps: false },
+    );
+    const ids = rows.map((row) => row._id.toString());
+    return { last: ids[ids.length - 1], ids };
+  }
+
+  async function setInstallsDisabled(ids: Id[]): Promise<void> {
+    if (ids.length === 0) {
+      return;
+    }
+    await Install().updateMany(
+      { _id: { $in: ids }, state: { $in: ['pending', 'active', 'needs_auth'] } },
+      { $set: { state: 'disabled' } },
+    );
+  }
+
+  async function claimStaleInstall(params: {
+    before: Date;
+    maxAttempts: number;
+  }): Promise<InstallRow | null> {
+    const row = await Install()
+      .findOneAndUpdate(
+        {
+          state: 'pending',
+          updatedAt: { $lt: params.before },
+          attempts: { $lt: params.maxAttempts },
+        },
+        { $inc: { attempts: 1 } },
+        { new: true, sort: { updatedAt: 1 } },
+      )
+      .lean<IInstall>();
+    return row && toRecord(row);
+  }
+
+  async function releaseInstallAttempt(id: Id): Promise<void> {
+    await Install().updateOne(
+      { _id: id, state: 'pending', attempts: { $gt: 0 } },
+      { $inc: { attempts: -1 } },
+    );
+  }
+
+  async function listExhaustedInstalls(params: {
+    before: Date;
+    maxAttempts: number;
+    limit: number;
+  }): Promise<InstallRow[]> {
+    const rows = await Install()
+      .find({
+        state: 'pending',
+        updatedAt: { $lt: params.before },
+        attempts: { $gte: params.maxAttempts },
+      })
+      .sort({ updatedAt: 1 })
+      .limit(params.limit)
+      .lean<IInstall[]>();
+    return rows.map(toRecord);
+  }
+
   return {
     getInstallableListing,
     getInstall,
@@ -383,5 +518,11 @@ export function createListingInstallMethods(
     deleteUserInstalls,
     recountListingInstalls,
     setSkillState,
+    listInstallsAfter,
+    disableListingCopies,
+    setInstallsDisabled,
+    claimStaleInstall,
+    releaseInstallAttempt,
+    listExhaustedInstalls,
   };
 }

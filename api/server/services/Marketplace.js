@@ -1,9 +1,22 @@
-const { startListingJobs } = require('@librechat/api');
+const { startMarketplaceJobs, invalidateLinkedPrompt } = require('@librechat/api');
+const { CacheKeys } = require('librechat-data-provider');
+const { getLogStores } = require('~/cache');
 const { distributedLock } = require('~/cache/distributedLock');
+const { getAppConfig } = require('~/server/services/Config');
+const { installers } = require('./MarketplaceInstallers');
 const db = require('~/models');
 
-/** Starts the Marketplace v2 takedown sweep; a no-op while `marketplace.enabled` is off. */
-const startMarketplaceJobs = (config) =>
-  startListingJobs(config, { db, lock: distributedLock, steps: {} });
-
-module.exports = { startMarketplaceJobs };
+/** Starts the Marketplace v2 takedown and install repair sweeps; both are no-ops while `marketplace.enabled` is off. */
+module.exports = {
+  startMarketplaceJobs: (config) =>
+    startMarketplaceJobs(config, {
+      db,
+      installers,
+      lock: distributedLock,
+      getAppConfig,
+      getRoleByName: db.getRoleByName,
+      getUserById: db.getUserById,
+      onPromptDisabled: (groupId) =>
+        invalidateLinkedPrompt(getLogStores(CacheKeys.AGENT_LINKED_INSTRUCTIONS), groupId, []),
+    }),
+};

@@ -3,15 +3,23 @@ import request from 'supertest';
 import mongoose, { Types } from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import { Permissions, PermissionTypes, ResourceType } from 'librechat-data-provider';
-import { createModels, createMethods, tenantStorage } from '@librechat/data-schemas';
+import { createModels, createMethods, runAsSystem, tenantStorage } from '@librechat/data-schemas';
 import type { NextFunction, Request, Response } from 'express';
 import type { MarketplaceRequest } from '../http';
-import { createInstallerRegistry, createPromptInstaller, createSkillInstaller } from './index';
+import {
+  createInstallerRegistry,
+  createCopyTakedownSteps,
+  createPromptInstaller,
+  createSkillInstaller,
+  createInstallRepair,
+} from './index';
 import { createNativePromptAdapter } from '~/prompts/native';
+import { createListingJobRunner } from '../moderation';
 import { resolveSkillCatalog } from '~/agents/skills';
 import { createDistributedLock } from '~/cache/lock';
 import { createMarketplaceRouter } from '../router';
 import { createKindRegistry } from '../kinds';
+import { installLockKey } from './service';
 
 jest.mock('@librechat/data-schemas', () => ({
   ...jest.requireActual('@librechat/data-schemas'),
@@ -243,6 +251,7 @@ afterEach(async () => {
     'Listing',
     'ListingVersion',
     'ListingBlob',
+    'ListingJob',
     'Install',
     'PromptGroup',
     'Prompt',
@@ -480,6 +489,26 @@ describe('marketplace install', () => {
       error: { code: 'LISTING_CONTENT_BLOCKED' },
     });
     expect(await count('PromptGroup')).toBe(0);
+  });
+
+  it('does not decorate a listing with an install that is still pending', async () => {
+    const id = await seedListing('prompt', 'summarize', promptPayload);
+    const listing = await mongoose.models.Listing.findById(id).lean<{
+      latestVersionId: Types.ObjectId;
+    }>();
+    await tenantStorage.run({ tenantId: TENANT }, () =>
+      methods.beginInstall({
+        userId: VIEWER,
+        listingId: id,
+        versionId: listing!.latestVersionId,
+        targetType: ResourceType.PROMPTGROUP,
+        idempotencyKey: 'k-pending',
+      }),
+    );
+
+    const list = await request(app()).get('/api/marketplace/listings');
+
+    expect(list.body.items[0].installed).toBe(false);
   });
 
   it('retries a failed install onto a fresh target', async () => {
@@ -826,10 +855,12 @@ describe('marketplace install', () => {
   });
 });
 
-describe('marketplace install runtime', () => {
-  it('a disabled skill is not offered to a turn, and a disabled prompt does not resolve', async () => {
+describe('marketplace install takedown and repair', () => {
+  it('a security takedown disables the copy, and a disabled skill is not offered to a turn', async () => {
     const skillListing = await seedSkill();
+    const promptListing = await seedListing('prompt', 'summarize', promptPayload);
     const skill = await post(`/listings/${skillListing}/install`, { idempotencyKey: 'k-s' });
+    const prompt = await post(`/listings/${promptListing}/install`, { idempotencyKey: 'k-p' });
     const catalog = async () => {
       const result = await tenantStorage.run({ tenantId: TENANT }, () =>
         resolveSkillCatalog({
@@ -843,12 +874,31 @@ describe('marketplace install runtime', () => {
     };
     expect(await catalog()).toBe(1);
 
-    await mongoose.models.Skill.updateOne(
-      { _id: skill.body.targetId },
-      { $set: { 'marketplace.disabled': true } },
+    await tenantStorage.run({ tenantId: TENANT }, () =>
+      methods.takedownListing({ listingId: skillListing, reason: 'unsafe', disableCopies: true }),
     );
+    await tenantStorage.run({ tenantId: TENANT }, () =>
+      methods.takedownListing({ listingId: promptListing, reason: 'unsafe', disableCopies: false }),
+    );
+    const runner = createListingJobRunner({
+      db: methods,
+      lock,
+      steps: createCopyTakedownSteps(methods),
+    });
+    await runner.runOnce();
 
     expect(await catalog()).toBe(0);
+    const install = await mongoose.models.Install.findOne({ listingId: skillListing }).lean<{
+      state: string;
+    }>();
+    expect(install?.state).toBe('disabled');
+    const kept = await mongoose.models.PromptGroup.findById(prompt.body.targetId).lean<{
+      marketplace: { disabled: boolean };
+    }>();
+    expect(kept?.marketplace.disabled).toBe(false);
+    const disabled = await mongoose.models.Skill.findById(skill.body.targetId).lean<{
+      marketplace: { disabled: boolean };
+    }>();
     const store = { getPrompt: jest.fn(), getPrompts: jest.fn() };
     const resolved = await createNativePromptAdapter(store).resolvePrompt({
       group: {
@@ -861,6 +911,212 @@ describe('marketplace install runtime', () => {
       },
       selection: { type: 'production' },
     });
+    expect(disabled?.marketplace.disabled).toBe(true);
     expect(resolved.ok).toBe(false);
+  });
+
+  it('a security takedown also disables a copy kept after its install was removed', async () => {
+    const id = await seedListing('prompt', 'summarize', promptPayload);
+    const installed = await post(`/listings/${id}/install`, { idempotencyKey: 'k' });
+    await request(app()).delete(`/api/marketplace/listings/${id}/install`).send({}).expect(200);
+    expect(await count('Install')).toBe(0);
+
+    await tenantStorage.run({ tenantId: TENANT }, () =>
+      methods.takedownListing({ listingId: id, reason: 'unsafe', disableCopies: true }),
+    );
+    const cleared: string[] = [];
+    await createListingJobRunner({
+      db: methods,
+      lock,
+      steps: createCopyTakedownSteps(methods, undefined, async (groupId) => {
+        cleared.push(groupId);
+      }),
+    }).runOnce();
+
+    const copy = await mongoose.models.PromptGroup.findById(installed.body.targetId).lean<{
+      marketplace: { disabled: boolean };
+    }>();
+    expect(copy?.marketplace.disabled).toBe(true);
+    expect(cleared).toEqual([installed.body.targetId]);
+  });
+
+  it('the repair sweep finishes a pending install whose copy already exists', async () => {
+    const id = await seedListing('prompt', 'summarize', promptPayload);
+    const listing = await mongoose.models.Listing.findById(id).lean<{
+      latestVersionId: Types.ObjectId;
+    }>();
+    const registry = installers();
+    const row = await tenantStorage.run({ tenantId: TENANT }, () =>
+      methods.beginInstall({
+        userId: VIEWER,
+        listingId: id,
+        versionId: listing!.latestVersionId,
+        targetType: ResourceType.PROMPTGROUP,
+        idempotencyKey: 'k',
+      }),
+    );
+    /** The crash window: the copy was made, the row never moved on. */
+    await tenantStorage.run({ tenantId: TENANT }, () =>
+      registry.get('prompt')!.create({
+        req: {} as never,
+        user: { id: VIEWER.toString(), name: 'Viewer', tenantId: TENANT },
+        targetId: row.targetId.toString(),
+        listingId: id,
+        version: {
+          id: listing!.latestVersionId.toString(),
+          version: 1,
+          payload: promptPayload,
+          files: [],
+        },
+      }),
+    );
+    await runAsSystem(() =>
+      mongoose.models.Install.updateOne(
+        { _id: row._id },
+        { $set: { updatedAt: new Date(Date.now() - 3_600_000) } },
+        { timestamps: false },
+      ),
+    );
+
+    const repair = createInstallRepair({
+      db: methods,
+      installers: registry,
+      lock,
+      buildRequest: async () => ({}) as never,
+      canInstall: async () => true,
+    });
+    expect(await repair.runOnce()).toBe(1);
+
+    const settled = await mongoose.models.Install.findById(row._id).lean<{ state: string }>();
+    expect(settled?.state).toBe('active');
+    expect(await count('PromptGroup')).toBe(1);
+    expect(await installsOf(id)).toBe(1);
+  });
+
+  it('the repair sweep leaves the attempt count alone for an install another request holds', async () => {
+    const id = await seedListing('prompt', 'summarize', promptPayload);
+    const listing = await mongoose.models.Listing.findById(id).lean<{
+      latestVersionId: Types.ObjectId;
+    }>();
+    const row = await tenantStorage.run({ tenantId: TENANT }, () =>
+      methods.beginInstall({
+        userId: VIEWER,
+        listingId: id,
+        versionId: listing!.latestVersionId,
+        targetType: ResourceType.PROMPTGROUP,
+        idempotencyKey: 'k',
+      }),
+    );
+    await runAsSystem(() =>
+      mongoose.models.Install.updateOne(
+        { _id: row._id },
+        { $set: { updatedAt: new Date(Date.now() - 3_600_000) } },
+        { timestamps: false },
+      ),
+    );
+    const held = await lock.acquire(
+      installLockKey({ id: VIEWER.toString(), tenantId: TENANT }, id),
+      60_000,
+    );
+
+    const repair = createInstallRepair({
+      db: methods,
+      installers: installers(),
+      lock,
+      buildRequest: async () => ({}) as never,
+      canInstall: async () => true,
+    });
+    await repair.runOnce();
+    await lock.release(installLockKey({ id: VIEWER.toString(), tenantId: TENANT }, id), held!);
+
+    const after = await mongoose.models.Install.findById(row._id).lean<{ attempts: number }>();
+    expect(after?.attempts).toBe(1);
+  });
+
+  it('the repair sweep makes no copy for a user who can no longer install', async () => {
+    const id = await seedListing('prompt', 'summarize', promptPayload);
+    const listing = await mongoose.models.Listing.findById(id).lean<{
+      latestVersionId: Types.ObjectId;
+    }>();
+    const row = await tenantStorage.run({ tenantId: TENANT }, () =>
+      methods.beginInstall({
+        userId: VIEWER,
+        listingId: id,
+        versionId: listing!.latestVersionId,
+        targetType: ResourceType.PROMPTGROUP,
+        idempotencyKey: 'k',
+      }),
+    );
+    await runAsSystem(() =>
+      mongoose.models.Install.updateOne(
+        { _id: row._id },
+        { $set: { updatedAt: new Date(Date.now() - 3_600_000) } },
+        { timestamps: false },
+      ),
+    );
+
+    const repair = createInstallRepair({
+      db: methods,
+      installers: installers(),
+      lock,
+      buildRequest: async () => ({}) as never,
+      canInstall: async () => false,
+    });
+    await repair.runOnce();
+
+    const after = await mongoose.models.Install.findById(row._id).lean<{ state: string }>();
+    expect(after?.state).toBe('pending');
+    expect(await count('PromptGroup')).toBe(0);
+  });
+
+  it('the repair sweep removes the copy of an install that ran out of attempts', async () => {
+    const id = await seedListing('prompt', 'summarize', promptPayload);
+    const listing = await mongoose.models.Listing.findById(id).lean<{
+      latestVersionId: Types.ObjectId;
+    }>();
+    const registry = installers();
+    const row = await tenantStorage.run({ tenantId: TENANT }, () =>
+      methods.beginInstall({
+        userId: VIEWER,
+        listingId: id,
+        versionId: listing!.latestVersionId,
+        targetType: ResourceType.PROMPTGROUP,
+        idempotencyKey: 'k',
+      }),
+    );
+    await tenantStorage.run({ tenantId: TENANT }, () =>
+      registry.get('prompt')!.create({
+        req: {} as never,
+        user: { id: VIEWER.toString(), name: 'Viewer', tenantId: TENANT },
+        targetId: row.targetId.toString(),
+        listingId: id,
+        version: {
+          id: listing!.latestVersionId.toString(),
+          version: 1,
+          payload: promptPayload,
+          files: [],
+        },
+      }),
+    );
+    await runAsSystem(() =>
+      mongoose.models.Install.updateOne(
+        { _id: row._id },
+        { $set: { updatedAt: new Date(Date.now() - 3_600_000), attempts: 5 } },
+        { timestamps: false },
+      ),
+    );
+
+    const repair = createInstallRepair({
+      db: methods,
+      installers: registry,
+      lock,
+      buildRequest: async () => ({}) as never,
+      canInstall: async () => true,
+    });
+    await repair.runOnce();
+
+    const failed = await mongoose.models.Install.findById(row._id).lean<{ state: string }>();
+    expect(failed?.state).toBe('failed');
+    expect(await count('PromptGroup')).toBe(0);
   });
 });

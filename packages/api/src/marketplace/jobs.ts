@@ -1,0 +1,48 @@
+import { getMarketplaceConfig } from 'librechat-data-provider';
+import type { TMarketplaceConfigInput } from 'librechat-data-provider';
+import type { AllMethods } from '@librechat/data-schemas';
+import type { ListingJobRunnerDeps } from './moderation/jobs';
+import type { InstallRepairDeps } from './install/repair';
+import type { DistributedLock } from '~/cache/lock';
+import {
+  startInstallRepair,
+  createInstallAccessCheck,
+  createInstallRequestBuilder,
+} from './install/repair';
+import { createCopyTakedownSteps } from './install/takedown';
+import { startListingJobs } from './moderation/jobs';
+
+export interface MarketplaceJobsDeps {
+  db: AllMethods;
+  installers: InstallRepairDeps['installers'];
+  lock: DistributedLock;
+  getAppConfig: Parameters<typeof createInstallRequestBuilder>[0]['getAppConfig'];
+  getRoleByName: Parameters<typeof createInstallAccessCheck>[0];
+  getUserById: Parameters<typeof createInstallRequestBuilder>[0]['getUserById'];
+  /** Clears cached content of a prompt copy a takedown just disabled. */
+  onPromptDisabled?: (groupId: string) => Promise<unknown>;
+}
+
+/**
+ * Starts the Marketplace v2 takedown and install repair sweeps. Both are no-ops while
+ * `marketplace.enabled` is off, so a deployment without the marketplace runs no timer or query.
+ */
+export function startMarketplaceJobs(
+  config: { marketplace?: TMarketplaceConfigInput } | undefined,
+  deps: MarketplaceJobsDeps,
+): void {
+  const { db, installers, lock } = deps;
+  const { batchSize } = getMarketplaceConfig(config?.marketplace).takedown;
+  startListingJobs(config, {
+    db,
+    lock,
+    steps: createCopyTakedownSteps(db, batchSize, deps.onPromptDisabled),
+  } satisfies ListingJobRunnerDeps);
+  startInstallRepair(config, {
+    db,
+    installers,
+    lock,
+    buildRequest: createInstallRequestBuilder(deps),
+    canInstall: createInstallAccessCheck(deps.getRoleByName),
+  });
+}
