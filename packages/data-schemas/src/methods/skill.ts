@@ -23,6 +23,7 @@ import { createSkillLifecycleMethods } from './skillLifecycle';
 import { tenantSafeBulkWrite } from '~/utils/tenantBulkWrite';
 import { isValidObjectIdString } from '~/utils/objectId';
 import { stripYamlTrailingComment } from '~/utils/yaml';
+import { createListingMethods } from './listing';
 import { escapeRegExp } from '~/utils/string';
 import logger from '~/config/winston';
 
@@ -1804,6 +1805,14 @@ export function createSkillMethods(
       };
     }
     const result = await Skill.deleteOne({ _id: objectId, deletingAt: { $exists: true } });
+    try {
+      await createListingMethods(mongoose).detachListingSource({
+        type: ResourceType.SKILL,
+        id: objectId,
+      });
+    } catch (error) {
+      logger.error(`[finalizeSkillDeletion] Could not detach marketplace listing for ${id}`, error);
+    }
     return {
       deleted: result.deletedCount === 1,
       skillAbsent: true,
