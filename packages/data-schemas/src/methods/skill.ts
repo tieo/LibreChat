@@ -612,8 +612,11 @@ export type CreateSkillInput = {
   /** A 24-hex string is accepted and converted to an ObjectId here. */
   author: Types.ObjectId | string;
   authorName: string;
-  source?: 'inline' | 'github' | 'notion';
+  source?: 'inline' | 'github' | 'notion' | 'marketplace';
   sourceMetadata?: Record<string, unknown>;
+  /** A pre-allocated id, so a retried create is the same skill. */
+  _id?: Types.ObjectId | string;
+  marketplace?: { listingId: Types.ObjectId | string };
   /**
    * When `true`, the skill is auto-primed into every turn. Callers pass this
    * through alongside `frontmatter` so the boolean lands on both the indexed
@@ -631,7 +634,7 @@ export type UpdateSkillInput = {
   frontmatter?: Record<string, unknown>;
   category?: string;
   alwaysApply?: boolean;
-  source?: 'inline' | 'github' | 'notion';
+  source?: 'inline' | 'github' | 'notion' | 'marketplace';
   sourceMetadata?: Record<string, unknown>;
 };
 
@@ -1234,6 +1237,8 @@ export function createSkillMethods(
 
     const derived = deriveStructuredFrontmatterFields(frontmatter);
     const doc = await Skill.create({
+      ...(data._id ? { _id: data._id } : {}),
+      ...(data.marketplace ? { marketplace: data.marketplace } : {}),
       name: data.name,
       displayTitle: data.displayTitle,
       description: data.description,
@@ -1311,6 +1316,7 @@ export function createSkillMethods(
         name,
         _id: { $in: accessibleIds },
         deletingAt: { $exists: false },
+        'marketplace.disabled': { $ne: true },
       })
         .sort({ updatedAt: -1 })
         .lean();
@@ -1325,6 +1331,7 @@ export function createSkillMethods(
       name,
       _id: { $in: accessibleIds },
       deletingAt: { $exists: false },
+      'marketplace.disabled': { $ne: true },
     })
       .sort({ updatedAt: -1 })
       .lean()) as unknown as Array<ISkill & { _id: Types.ObjectId }>;
@@ -1396,7 +1403,7 @@ export function createSkillMethods(
          still called below as defensive code; it short-circuits when
          `frontmatter` is undefined. */
       .select(
-        'name displayTitle description category author authorName version source sourceMetadata fileCount alwaysApply tenantId disableModelInvocation userInvocable allowedTools createdAt updatedAt',
+        'name displayTitle description category author authorName version source sourceMetadata fileCount alwaysApply tenantId disableModelInvocation userInvocable allowedTools marketplace createdAt updatedAt',
       )
       .lean();
 
@@ -1439,6 +1446,7 @@ export function createSkillMethods(
       _id: { $in: params.accessibleIds },
       alwaysApply: true,
       deletingAt: { $exists: false },
+      'marketplace.disabled': { $ne: true },
     };
     const cursor = decodeCursor(params.cursor);
 
