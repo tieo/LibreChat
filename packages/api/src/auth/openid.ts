@@ -35,11 +35,27 @@ export function normalizeOpenIdIssuer(issuer: string | undefined): string | unde
   return normalized.slice(0, -OPENID_DISCOVERY_PATH.length) || undefined;
 }
 
+/**
+ * One identity provider reached at several addresses (a portal at home and the
+ * same portal behind a relay) signs tokens with a different issuer at each.
+ * OPENID_ISSUER_ALIASES lists them, comma separated; every listed issuer counts
+ * as the first, so an account bound to one signs in through any of them.
+ */
+export function canonicalOpenIdIssuer(issuer: string | undefined): string | undefined {
+  const normalized = normalizeOpenIdIssuer(issuer);
+  if (!normalized) return undefined;
+  const aliases = (process.env.OPENID_ISSUER_ALIASES ?? '')
+    .split(',')
+    .map((alias) => normalizeOpenIdIssuer(alias))
+    .filter((alias): alias is string => alias != null);
+  return aliases.includes(normalized) ? aliases[0] : normalized;
+}
+
 function getIssuerFromSource(source: OpenIdIssuerSource | null | undefined): string | undefined {
   if (source == null) return undefined;
 
   const issuer = source.iss || source.serverMetadata?.()?.issuer || source.issuer;
-  return normalizeOpenIdIssuer(issuer);
+  return canonicalOpenIdIssuer(issuer);
 }
 
 function getStringClaim(claims: OpenIdEmailClaims, claim: string): string | undefined {
@@ -55,11 +71,11 @@ export function getOpenIdIssuer(
     if (issuer) return issuer;
   }
 
-  return normalizeOpenIdIssuer(process.env.OPENID_ISSUER);
+  return canonicalOpenIdIssuer(process.env.OPENID_ISSUER);
 }
 
 function isLegacyOpenIdIssuer(openidIssuer: string | undefined): boolean {
-  const loginIssuer = normalizeOpenIdIssuer(process.env.OPENID_ISSUER);
+  const loginIssuer = canonicalOpenIdIssuer(process.env.OPENID_ISSUER);
   return openidIssuer != null && loginIssuer != null && openidIssuer === loginIssuer;
 }
 
@@ -141,8 +157,8 @@ async function findFirstOpenIdUser(
 export function isUserIssuerAllowed(user: IUser, openidIssuer: string | undefined): boolean {
   if (!openidIssuer) return true;
 
-  const userIssuer = normalizeOpenIdIssuer(user.openidIssuer);
-  if (userIssuer) return userIssuer === openidIssuer;
+  const userIssuer = canonicalOpenIdIssuer(user.openidIssuer);
+  if (userIssuer) return userIssuer === canonicalOpenIdIssuer(openidIssuer);
 
   return isLegacyOpenIdIssuer(openidIssuer);
 }
@@ -233,7 +249,7 @@ export async function findOpenIDUser({
   };
 
   try {
-    const normalizedIssuer = normalizeOpenIdIssuer(openidIssuer);
+    const normalizedIssuer = canonicalOpenIdIssuer(openidIssuer);
     const primaryConditions = getPrimaryLookupConditions(openidId, idOnTheSource, normalizedIssuer);
 
     let user: IUser | null = null;

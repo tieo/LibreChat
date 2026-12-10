@@ -992,3 +992,52 @@ describe('getOpenIdEmail', () => {
     );
   });
 });
+
+describe('OPENID_ISSUER_ALIASES', () => {
+  const home = 'https://auth.home.example';
+  const relay = 'https://auth.relay.example';
+  const saved = { issuer: process.env.OPENID_ISSUER, aliases: process.env.OPENID_ISSUER_ALIASES };
+
+  afterEach(() => {
+    for (const [key, value] of [
+      ['OPENID_ISSUER', saved.issuer],
+      ['OPENID_ISSUER_ALIASES', saved.aliases],
+    ] as const) {
+      if (value == null) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+
+  it('maps every listed issuer to the first, so one account signs in through either portal', async () => {
+    process.env.OPENID_ISSUER = relay;
+    process.env.OPENID_ISSUER_ALIASES = `${home}, ${relay}/`;
+    const user = {
+      _id: newId(),
+      provider: 'openid',
+      openidId: 'sub_1',
+      openidIssuer: home,
+      email: 'user@example.com',
+    } as IUser;
+    const findUser = jest.fn(async (filter: FilterQuery<IUser>) =>
+      filter.openidId === 'sub_1' && filter.openidIssuer === home ? user : null,
+    ) as unknown as jest.MockedFunction<UserMethods['findUser']>;
+
+    const openidIssuer = getOpenIdIssuer({ iss: relay });
+    expect(openidIssuer).toBe(home);
+    const result = await findOpenIDUser({
+      openidId: 'sub_1',
+      openidIssuer,
+      findUser,
+      email: 'user@example.com',
+    });
+    expect(result).toEqual({ user, error: null, migration: false });
+    expect(user.openidIssuer).toBe(home);
+  });
+
+  it('keeps an issuer outside the list apart', () => {
+    process.env.OPENID_ISSUER_ALIASES = `${home},${relay}`;
+    expect(getOpenIdIssuer({ iss: 'https://other.example' })).toBe('https://other.example');
+    delete process.env.OPENID_ISSUER_ALIASES;
+    expect(getOpenIdIssuer({ iss: relay })).toBe(relay);
+  });
+});
