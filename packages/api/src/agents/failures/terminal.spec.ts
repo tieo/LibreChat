@@ -373,3 +373,82 @@ describe('terminal agent-run error logging', () => {
     });
   });
 });
+
+describe('a model at its usage limit', () => {
+  const now = Date.parse('2026-12-11T18:34:10.000Z');
+  let nowSpy: jest.SpyInstance<number, []>;
+  beforeEach(() => {
+    nowSpy = jest.spyOn(Date, 'now').mockReturnValue(now);
+  });
+  afterEach(() => nowSpy.mockRestore());
+
+  /** The shape the OpenAI SDK rejects with and LangChain tags, as the model bridge answers it. */
+  function bridge429(headers: Record<string, string>, error: Record<string, unknown>) {
+    return Object.assign(new Error('429 All credentials are cooling down'), {
+      status: 429,
+      headers: new Headers(headers),
+      error,
+      lc_error_code: 'MODEL_RATE_LIMIT',
+    });
+  }
+
+  function userFacing(providerError: object) {
+    const observer = createTerminalRunErrorObserver({
+      logger: { error: jest.fn() },
+      source: '[Agent API]',
+      protectionEnabled: true,
+    });
+    observer.modelCallback.handleLLMError(providerError);
+    return JSON.parse(
+      observer.getUserFacingError(new Error('graph failed', { cause: providerError }), () => 'x'),
+    );
+  }
+
+  it('carries the reset time the Retry-After seconds name', () => {
+    const providerError = bridge429(
+      { 'retry-after': '352331' },
+      { code: 'model_cooldown', reset_seconds: 352330, reset_time: '97h52m10s' },
+    );
+
+    expect(userFacing(providerError)).toEqual({
+      type: 'model_rate_limit',
+      resetAt: new Date(now + 352331 * 1000).toISOString(),
+    });
+  });
+
+  it('carries the reset time a Retry-After date names', () => {
+    const providerError = bridge429({ 'retry-after': 'Tue, 15 Dec 2026 16:26:41 GMT' }, {});
+
+    expect(userFacing(providerError)).toEqual({
+      type: 'model_rate_limit',
+      resetAt: '2026-12-15T16:26:41.000Z',
+    });
+  });
+
+  it('reads reset_seconds from the cooldown body when no header came along', () => {
+    const providerError = bridge429({}, { code: 'model_cooldown', reset_seconds: 208827 });
+
+    expect(userFacing(providerError)).toEqual({
+      type: 'model_rate_limit',
+      resetAt: new Date(now + 208827 * 1000).toISOString(),
+    });
+  });
+
+  it('classifies a 429 LangChain did not tag', () => {
+    const providerError = Object.assign(new Error('429 quota'), {
+      status: 429,
+      headers: { 'retry-after': '60' },
+    });
+
+    expect(userFacing(providerError)).toEqual({
+      type: 'model_rate_limit',
+      resetAt: new Date(now + 60 * 1000).toISOString(),
+    });
+  });
+
+  it('invents no reset time when the 429 names none', () => {
+    const providerError = bridge429({ 'retry-after': 'later' }, { code: 'rate_limit_exceeded' });
+
+    expect(userFacing(providerError)).toEqual({ type: 'model_rate_limit' });
+  });
+});

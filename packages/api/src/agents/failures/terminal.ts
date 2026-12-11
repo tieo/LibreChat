@@ -4,6 +4,7 @@ import type { ModelErrorTrackerCallback } from './tracker';
 import {
   resolveLangChainError,
   getModelStreamFailure,
+  resolveModelRateLimitError,
   resolveModelStreamError,
   getProviderErrorMessage,
 } from '../errors';
@@ -19,6 +20,14 @@ const UPSTREAM_MODEL_ERROR_FALLBACK = 'The model provider could not complete thi
 function safelyResolveLangChainError(error: unknown): string | undefined {
   try {
     return resolveLangChainError(error);
+  } catch {
+    return undefined;
+  }
+}
+
+function safelyResolveModelRateLimitError(error: unknown): string | undefined {
+  try {
+    return resolveModelRateLimitError(error);
   } catch {
     return undefined;
   }
@@ -107,6 +116,7 @@ export function createTerminalRunErrorObserver({
 
       const { status } = getSafeErrorMetadata(upstreamModelError);
       const classifiedError =
+        safelyResolveModelRateLimitError(upstreamModelError) ??
         safelyResolveLangChainError(error) ??
         safelyResolveLangChainError(upstreamModelError) ??
         (status == null || status < 400

@@ -102,6 +102,79 @@ export function resolveLangChainError(error: unknown): string | undefined {
   return type == null ? undefined : JSON.stringify({ type });
 }
 
+/** Retry-After in seconds, or as an HTTP date (RFC 9110 section 10.2.3). */
+function parseRetryAfter(value: unknown, now: number): number | undefined {
+  if (typeof value !== 'string') {
+    return undefined;
+  }
+  const trimmed = value.trim();
+  if (/^\d+$/.test(trimmed)) {
+    return now + Number(trimmed) * 1000;
+  }
+  const date = /[a-z]/i.test(trimmed) ? Date.parse(trimmed) : NaN;
+  return Number.isNaN(date) ? undefined : date;
+}
+
+/** A header off the SDK error: a Fetch `Headers` (openai v5 and later) or a plain record. */
+function readHeader(error: object, name: string): unknown {
+  const headers = readErrorProperty(error, 'headers');
+  if (headers == null || typeof headers !== 'object') {
+    return undefined;
+  }
+  try {
+    const get = Reflect.get(headers, 'get');
+    if (typeof get === 'function') {
+      return get.call(headers, name) ?? undefined;
+    }
+  } catch {
+    return undefined;
+  }
+  return readErrorProperty(headers, name);
+}
+
+/**
+ * When a model refused for its usage limit takes requests again, or `undefined` when the refusal
+ * names no time. The model bridge (CLIProxyAPI) sends `Retry-After` in seconds on every cooldown
+ * and quota refusal, and `reset_seconds` in its `model_cooldown` body.
+ */
+export function getModelRateLimitResetAt(
+  error: unknown,
+  now: number = Date.now(),
+): number | undefined {
+  if (error == null || typeof error !== 'object') {
+    return undefined;
+  }
+  const fromHeader = parseRetryAfter(readHeader(error, 'retry-after'), now);
+  if (fromHeader != null) {
+    return fromHeader;
+  }
+  const body = readErrorProperty(error, 'error');
+  const seconds =
+    body != null && typeof body === 'object' ? readErrorProperty(body, 'reset_seconds') : undefined;
+  return typeof seconds === 'number' && Number.isFinite(seconds) && seconds >= 0
+    ? now + seconds * 1000
+    : undefined;
+}
+
+/**
+ * Typed payload for a model refused for its usage or rate limit (HTTP 429), with the moment it
+ * takes requests again when the refusal names one; `undefined` for any other failure.
+ */
+export function resolveModelRateLimitError(error: unknown): string | undefined {
+  if (error == null || typeof error !== 'object') {
+    return undefined;
+  }
+  const status = readErrorProperty(error, 'status');
+  if (status !== 429 && getLangChainErrorCode(error) !== 'MODEL_RATE_LIMIT') {
+    return undefined;
+  }
+  const resetAt = getModelRateLimitResetAt(error);
+  return JSON.stringify({
+    type: ErrorTypes.MODEL_RATE_LIMIT,
+    ...(resetAt != null ? { resetAt: new Date(resetAt).toISOString() } : {}),
+  });
+}
+
 export type ModelStreamFailure = 'closed' | 'stalled';
 
 /** A timeout while reading a response body, not while waiting for its headers. */

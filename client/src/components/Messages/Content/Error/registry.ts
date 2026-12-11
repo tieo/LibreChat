@@ -2,6 +2,7 @@ import { ErrorTypes, ViolationTypes } from 'librechat-data-provider';
 import type { ComponentType } from 'react';
 import type { ErrorRendererProps } from './parts';
 import type { TranslationKeys } from '~/hooks';
+import RateLimitError from './RateLimitError';
 import { ProviderErrorCodes } from './parts';
 import ProviderError from './ProviderError';
 import UserKeyError from './UserKeyError';
@@ -28,7 +29,6 @@ export const errorCopy: Record<string, TranslationKeys> = {
     'com_error_stateful_code_environment_not_allowed',
   [ErrorTypes.STREAM_EXPIRED]: 'com_error_stream_expired',
   [ErrorTypes.MODEL_NOT_FOUND]: 'com_error_model_not_found',
-  [ErrorTypes.MODEL_RATE_LIMIT]: 'com_error_model_rate_limit',
   [ErrorTypes.MODEL_STREAM_CLOSED]: 'com_error_model_stream_closed',
   [ErrorTypes.MODEL_STREAM_STALLED]: 'com_error_model_stream_stalled',
   [ErrorTypes.COMPACTION_FAILED]: 'com_error_compaction_failed',
@@ -61,6 +61,7 @@ export const errorRenderers: Record<string, ComponentType<ErrorRendererProps>> =
   [ErrorTypes.MISSING_MODEL]: ModelError,
   [ErrorTypes.ENDPOINT_MODELS_NOT_LOADED]: ModelError,
   [ErrorTypes.UPSTREAM_MODEL_ERROR]: ModelError,
+  [ErrorTypes.MODEL_RATE_LIMIT]: RateLimitError,
   [ErrorTypes.CODE_WORKSPACE_UNAVAILABLE]: ModelError,
   [ViolationTypes.ILLEGAL_MODEL_REQUEST]: ModelError,
   [ErrorTypes.REFUSAL]: ProviderError,

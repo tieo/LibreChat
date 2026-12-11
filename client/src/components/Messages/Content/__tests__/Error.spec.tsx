@@ -352,6 +352,36 @@ describe('Error — reader-facing provider and fallback copy', () => {
   });
 });
 
+describe('Error — a model at its usage limit', () => {
+  const resetAt = '2026-12-15T16:26:41.000Z';
+  const until = new Intl.DateTimeFormat(undefined, {
+    dateStyle: 'medium',
+    timeStyle: 'short',
+  }).format(new Date(resetAt));
+
+  it("names when the model is free again, in the reader's locale, and nothing else", () => {
+    const { container } = renderError({ type: ErrorTypes.MODEL_RATE_LIMIT, resetAt });
+
+    expect(container.textContent).toBe(
+      `This model is at its usage limit until ${until}. Another model works now.`,
+    );
+    expect(until).not.toMatch(/:\d{2}:\d{2}/);
+  });
+
+  it('keeps the plain rate limit copy when the limit came without a reset time', () => {
+    renderError({ type: ErrorTypes.MODEL_RATE_LIMIT });
+
+    expect(screen.getByText(catalog.com_error_model_rate_limit)).toBeInTheDocument();
+    expectReadable();
+  });
+
+  it('never shows a reset time it cannot read', () => {
+    renderError({ type: ErrorTypes.MODEL_RATE_LIMIT, resetAt: 'soon' });
+
+    expect(screen.getByText(catalog.com_error_model_rate_limit)).toBeInTheDocument();
+  });
+});
+
 describe('Error — provider and model identity', () => {
   it('names the selected model for a refusal without stale Claude copy', () => {
     renderError(
