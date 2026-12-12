@@ -462,7 +462,7 @@ describe('model stream failures', () => {
     'tracks and classifies a real %s model stream for each ending',
     async (_api, responses, event) => {
       const observer = createTerminalRunErrorObserver({
-        logger: { error: jest.fn() },
+        logger: { error: jest.fn(), warn: jest.fn() },
         source: '[Agent API]',
       });
       const read = streamThroughChatOpenAI(responses, observer.modelCallback);

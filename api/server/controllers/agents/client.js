@@ -181,6 +181,7 @@ const {
   selectRunContextMetaToPublish,
   resolveToolRoleGrants,
   createTerminalRunErrorObserver,
+  safelyResolveModelRateLimitError,
   isAgentRunCancellation,
   markCompactionOutcome,
   resolvePersistableCodeEnvironmentDecision,
@@ -6176,10 +6177,15 @@ class AgentClient extends BaseClient {
 
       return sanitizeTitle(titleResult.title);
     } catch (err) {
-      logger.error(
-        '[api/server/controllers/agents/client.js #titleConvo] Error',
-        getSafeErrorMetadata(err),
-      );
+      const metadata = getSafeErrorMetadata(err);
+      if (safelyResolveModelRateLimitError(err) != null) {
+        logger.warn(
+          '[api/server/controllers/agents/client.js #titleConvo] Model rate limited',
+          metadata,
+        );
+      } else {
+        logger.error('[api/server/controllers/agents/client.js #titleConvo] Error', metadata);
+      }
       return;
     }
   }

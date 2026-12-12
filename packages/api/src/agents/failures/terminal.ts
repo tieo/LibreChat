@@ -25,7 +25,7 @@ function safelyResolveLangChainError(error: unknown): string | undefined {
   }
 }
 
-function safelyResolveModelRateLimitError(error: unknown): string | undefined {
+export function safelyResolveModelRateLimitError(error: unknown): string | undefined {
   try {
     return resolveModelRateLimitError(error);
   } catch {
@@ -42,6 +42,7 @@ export interface UpstreamModelErrorMetadata extends SafeErrorMetadata {
 
 export interface TerminalRunErrorLogger {
   error(message: string, metadata: SafeErrorMetadata | UpstreamModelErrorMetadata): void;
+  warn(message: string, metadata: SafeErrorMetadata | UpstreamModelErrorMetadata): void;
 }
 
 export interface TerminalRunErrorObserver {
@@ -151,10 +152,12 @@ export function createTerminalRunErrorObserver({
         return;
       }
 
-      logger.error(
-        `${source} Upstream model error`,
-        getUpstreamModelErrorMetadata(upstreamModelError, responseMessageId),
-      );
+      const metadata = getUpstreamModelErrorMetadata(upstreamModelError, responseMessageId);
+      if (safelyResolveModelRateLimitError(upstreamModelError) != null) {
+        logger.warn(`${source} Upstream model rate limited`, metadata);
+      } else {
+        logger.error(`${source} Upstream model error`, metadata);
+      }
     },
   });
 }

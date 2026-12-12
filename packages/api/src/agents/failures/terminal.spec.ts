@@ -3,7 +3,7 @@ import { createTerminalRunErrorObserver, getUpstreamModelErrorMetadata } from '.
 
 describe('terminal agent-run error logging', () => {
   it('logs stable upstream metadata and deterministic trace correlation', () => {
-    const logger = { error: jest.fn() };
+    const logger = { error: jest.fn(), warn: jest.fn() };
     const privateValue = 'PRIVATE-PROVIDER-CONTENT';
     const providerError = Object.assign(new Error(`Provider echoed ${privateValue}`), {
       name: 'InternalServerException',
@@ -49,7 +49,7 @@ describe('terminal agent-run error logging', () => {
   /** The rejection a gateway or privacy proxy answers with is only stated in its own message. */
   it('carries the provider explanation for an unclassified upstream failure', () => {
     const observer = createTerminalRunErrorObserver({
-      logger: { error: jest.fn() },
+      logger: { error: jest.fn(), warn: jest.fn() },
       source: '[Agent API]',
       protectionEnabled: false,
     });
@@ -77,7 +77,7 @@ describe('terminal agent-run error logging', () => {
   /** A provider error rethrown without its own text: the terminal error carries the wording. */
   it('falls back to the terminal error wording when the tracked failure has none', () => {
     const observer = createTerminalRunErrorObserver({
-      logger: { error: jest.fn() },
+      logger: { error: jest.fn(), warn: jest.fn() },
       source: '[Agent API]',
       protectionEnabled: false,
     });
@@ -103,7 +103,7 @@ describe('terminal agent-run error logging', () => {
     'withholds provider text when protection is %s',
     (protectionEnabled) => {
       const observer = createTerminalRunErrorObserver({
-        logger: { error: jest.fn() },
+        logger: { error: jest.fn(), warn: jest.fn() },
         source: '[Agent API]',
         protectionEnabled,
       });
@@ -128,7 +128,7 @@ describe('terminal agent-run error logging', () => {
 
   it.each([0, 32, 3000])('retains at most the configured %i characters', (limit) => {
     const observer = createTerminalRunErrorObserver({
-      logger: { error: jest.fn() },
+      logger: { error: jest.fn(), warn: jest.fn() },
       source: '[Agent API]',
       protectionEnabled: false,
       maxProviderErrorChars: limit,
@@ -145,7 +145,7 @@ describe('terminal agent-run error logging', () => {
   });
 
   it('keeps unrelated terminal failures on the generic safe path', () => {
-    const logger = { error: jest.fn() };
+    const logger = { error: jest.fn(), warn: jest.fn() };
     const observer = createTerminalRunErrorObserver({
       logger,
       responseMessageId: 'response-123',
@@ -164,7 +164,7 @@ describe('terminal agent-run error logging', () => {
   });
 
   it('does not log a tracked client cancellation as an upstream failure', () => {
-    const logger = { error: jest.fn() };
+    const logger = { error: jest.fn(), warn: jest.fn() };
     const observer = createTerminalRunErrorObserver({
       logger,
       source: '[Agent API]',
@@ -181,7 +181,7 @@ describe('terminal agent-run error logging', () => {
   });
 
   it('keeps provider AbortErrors observable while the run signal is live', () => {
-    const logger = { error: jest.fn() };
+    const logger = { error: jest.fn(), warn: jest.fn() };
     const observer = createTerminalRunErrorObserver({
       logger,
       source: '[Agent API]',
@@ -199,7 +199,7 @@ describe('terminal agent-run error logging', () => {
   });
 
   it('keeps real provider failures observable when Stop wins the same-tick race', () => {
-    const logger = { error: jest.fn() };
+    const logger = { error: jest.fn(), warn: jest.fn() };
     const observer = createTerminalRunErrorObserver({
       logger,
       source: '[Agent API]',
@@ -234,7 +234,7 @@ describe('terminal agent-run error logging', () => {
   ])(
     'names a %s model stream instead of the bare transport error',
     (failure, cause, type, prose) => {
-      const logger = { error: jest.fn() };
+      const logger = { error: jest.fn(), warn: jest.fn() };
       const observer = createTerminalRunErrorObserver({
         logger,
         source: '[Agent API]',
@@ -259,7 +259,7 @@ describe('terminal agent-run error logging', () => {
     ['a response header timeout', new errors.HeadersTimeoutError()],
     ['a pre-response socket close', new errors.SocketError('other side closed')],
   ])('keeps %s on the generic upstream path', (_label, cause) => {
-    const logger = { error: jest.fn() };
+    const logger = { error: jest.fn(), warn: jest.fn() };
     const observer = createTerminalRunErrorObserver({
       logger,
       source: '[Agent API]',
@@ -283,7 +283,7 @@ describe('terminal agent-run error logging', () => {
     [200, 'stream_stalled', 'model_stream_stalled'],
     [502, '502', 'upstream_model_error'],
   ])('keeps HTTP %i and a body timeout in their correct categories', (status, errorType, type) => {
-    const logger = { error: jest.fn() };
+    const logger = { error: jest.fn(), warn: jest.fn() };
     const observer = createTerminalRunErrorObserver({
       logger,
       source: '[Agent API]',
@@ -307,7 +307,7 @@ describe('terminal agent-run error logging', () => {
 
   it('keeps an untracked transport failure off the upstream model path', () => {
     const observer = createTerminalRunErrorObserver({
-      logger: { error: jest.fn() },
+      logger: { error: jest.fn(), warn: jest.fn() },
       source: '[Agent API]',
       protectionEnabled: false,
     });
@@ -318,7 +318,7 @@ describe('terminal agent-run error logging', () => {
 
   it('preserves a more specific localized model classification', () => {
     const observer = createTerminalRunErrorObserver({
-      logger: { error: jest.fn() },
+      logger: { error: jest.fn(), warn: jest.fn() },
       source: '[Agent API]',
       protectionEnabled: false,
     });
@@ -335,7 +335,7 @@ describe('terminal agent-run error logging', () => {
 
   it('contains hostile provider accessors while building the safe fallback', () => {
     const observer = createTerminalRunErrorObserver({
-      logger: { error: jest.fn() },
+      logger: { error: jest.fn(), warn: jest.fn() },
       source: '[Agent API]',
       protectionEnabled: false,
     });
@@ -394,7 +394,7 @@ describe('a model at its usage limit', () => {
 
   function userFacing(providerError: object) {
     const observer = createTerminalRunErrorObserver({
-      logger: { error: jest.fn() },
+      logger: { error: jest.fn(), warn: jest.fn() },
       source: '[Agent API]',
       protectionEnabled: true,
     });
@@ -403,6 +403,21 @@ describe('a model at its usage limit', () => {
       observer.getUserFacingError(new Error('graph failed', { cause: providerError }), () => 'x'),
     );
   }
+
+  it('logs a tracked quota refusal as a warning with safe metadata only', () => {
+    const logger = { error: jest.fn(), warn: jest.fn() };
+    const observer = createTerminalRunErrorObserver({ logger, source: '[Agent API]' });
+    const providerError = bridge429({}, { code: 'model_cooldown', secret: 'private-value' });
+    observer.modelCallback.handleLLMError(providerError);
+    observer.log(new Error('graph failed', { cause: providerError }));
+
+    expect(logger.error).not.toHaveBeenCalled();
+    expect(logger.warn).toHaveBeenCalledWith(
+      '[Agent API] Upstream model rate limited',
+      expect.objectContaining({ status: 429 }),
+    );
+    expect(JSON.stringify(logger.warn.mock.calls)).not.toContain('private-value');
+  });
 
   it('carries the reset time the Retry-After seconds name', () => {
     const providerError = bridge429(

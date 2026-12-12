@@ -4253,6 +4253,28 @@ describe('AgentClient - titleConvo', () => {
       errorSpy.mockRestore();
     });
 
+    it('logs a title model quota refusal as a warning with safe metadata only', async () => {
+      const { logger } = require('@librechat/data-schemas');
+      const warn = jest.spyOn(logger, 'warn').mockImplementation(() => logger);
+      const error = jest.spyOn(logger, 'error').mockImplementation(() => logger);
+      try {
+        mockRun.generateTitle.mockRejectedValue(
+          Object.assign(new Error('PRIVATE-TITLE-PROMPT'), { status: 429 }),
+        );
+        await client.titleConvo({ text: 'Test title', abortController: new AbortController() });
+
+        expect(error).not.toHaveBeenCalled();
+        expect(warn).toHaveBeenCalledWith(
+          '[api/server/controllers/agents/client.js #titleConvo] Model rate limited',
+          expect.objectContaining({ status: 429 }),
+        );
+        expect(JSON.stringify(warn.mock.calls)).not.toContain('PRIVATE-TITLE-PROMPT');
+      } finally {
+        warn.mockRestore();
+        error.mockRestore();
+      }
+    });
+
     it('should skip title generation when titleConvo is set to false', async () => {
       // Set titleConvo to false in endpoint config
       mockReq.config = {
