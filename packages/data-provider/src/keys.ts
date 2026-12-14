@@ -25,6 +25,7 @@ export enum QueryKeys {
   tokenCount = 'tokenCount',
   availablePlugins = 'availablePlugins',
   startupConfig = 'startupConfig',
+  modelStatus = 'modelStatus',
   insights = 'insights',
   insightsAccess = 'insightsAccess',
   assistants = 'assistants',

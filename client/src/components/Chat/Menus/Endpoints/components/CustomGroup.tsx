@@ -2,7 +2,9 @@ import React from 'react';
 import type { TModelSpec } from 'librechat-data-provider';
 import { useModelSelectorContext } from '../ModelSelectorContext';
 import { CustomMenu as Menu } from '../CustomMenu';
+import { bestModelStatus } from 'librechat-data-provider';
 import { ModelSpecItem } from './ModelSpecItem';
+import ModelStatusBadge from './ModelStatusBadge';
 import GroupIcon from './GroupIcon';
 
 interface CustomGroupProps {
@@ -34,6 +36,7 @@ export function CustomGroup({ groupName, specs, groupIcon }: CustomGroupProps) {
             )}
             <span className="truncate text-left">{groupName}</span>
           </div>
+          <ModelStatusBadge status={bestModelStatus(specs)} compact />
         </div>
       }
     >

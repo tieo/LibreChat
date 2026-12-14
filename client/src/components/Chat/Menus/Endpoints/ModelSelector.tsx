@@ -13,6 +13,7 @@ import { useShortcutAriaKey, useShortcutHint } from '~/hooks/useKeyboardShortcut
 import { ModelSelectorChatProvider } from './ModelSelectorChatContext';
 import { getSelectedIcon, getDisplayValue } from './utils';
 import { CustomMenu as Menu } from './CustomMenu';
+import ModelStatusBadge from './components/ModelStatusBadge';
 import DialogManager from './DialogManager';
 import { useLocalize } from '~/hooks';
 
@@ -65,6 +66,10 @@ function ModelSelectorContent() {
     [localize, agentsMap, modelSpecs, selectedValues, mappedEndpoints],
   );
 
+  const selectedSpec = selectedValues.modelSpec
+    ? modelSpecs?.find((spec) => spec.name === selectedValues.modelSpec)
+    : undefined;
+
   const trigger = (
     <TooltipAnchor
       aria-label={localize('com_ui_select_model')}
@@ -82,6 +87,7 @@ function ModelSelectorContent() {
             </div>
           )}
           <span className="truncate text-left">{selectedDisplayValue}</span>
+          {selectedSpec?.status && <ModelStatusBadge status={selectedSpec.status} compact />}
         </button>
       }
     />

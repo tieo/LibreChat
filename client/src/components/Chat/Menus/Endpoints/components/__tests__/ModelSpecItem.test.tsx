@@ -122,4 +122,30 @@ describe('ModelSpecItem', () => {
       expect(screen.getByRole('button', { name: 'com_ui_pin' })).toHaveAttribute('tabindex', '0');
     });
   });
+
+  // 2026-12-14: Opus at its limit until 17 Dec was picked and its message refused.
+  describe('model state', () => {
+    const limited: TModelSpec = { ...baseSpec, status: { state: 'limited', until: '2026-12-16T23:00:28Z' } };
+
+    it('a model at its limit shows when it answers again and cannot be picked', () => {
+      render(<ModelSpecItem spec={limited} isSelected={false} />);
+      const item = screen.getByRole('menuitem');
+      expect(item.querySelector('[data-model-state="limited"]')).not.toBeNull();
+      fireEvent.click(item);
+      expect(mockHandleSelectSpec).not.toHaveBeenCalled();
+    });
+
+    it('a model that answers shows so and is picked', () => {
+      render(<ModelSpecItem spec={{ ...baseSpec, status: { state: 'ready' } }} isSelected={false} />);
+      const item = screen.getByRole('menuitem');
+      expect(item.querySelector('[data-model-state="ready"]')).not.toBeNull();
+      fireEvent.click(item);
+      expect(mockHandleSelectSpec).toHaveBeenCalledTimes(1);
+    });
+
+    it('a model without a known state shows unknown, never ready', () => {
+      render(<ModelSpecItem spec={baseSpec} isSelected={false} />);
+      expect(screen.getByRole('menuitem').querySelector('[data-model-state="unknown"]')).not.toBeNull();
+    });
+  });
 });

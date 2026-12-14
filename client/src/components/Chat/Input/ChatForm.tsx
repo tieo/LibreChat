@@ -70,6 +70,7 @@ import StopButton from './StopButton';
 import SendButton from './SendButton';
 import EditBadges from './EditBadges';
 import BadgeRow from './BadgeRow';
+import LimitedModelNotice from './LimitedModelNotice';
 import Mention from './Mention';
 import store from '~/store';
 
@@ -674,6 +675,15 @@ const ChatForm = memo(function ChatForm({
               steering={steering}
               conversationId={conversationId}
               onRestoreToComposer={restoreReclaimedSteer}
+            />
+          )}
+          {index === 0 && (
+            <LimitedModelNotice
+              spec={modelSpec}
+              specs={startupConfig?.modelSpecs?.list ?? []}
+              conversation={conversation}
+              newConversation={newConversation}
+              onSwitched={() => textAreaRef.current?.focus()}
             />
           )}
           {(project || codeWorkspace.visible) && (
