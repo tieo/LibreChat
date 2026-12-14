@@ -10,13 +10,18 @@ const {
   resolveTitleTiming,
   sanitizeModelSpecs,
   excludeHiddenModelSpecs,
+  getModelStatusReader,
   isFileSnapshotEnabled,
   getEndpointsDropParamsMap,
   resolveCodeEnvironmentDecisionVersion,
   resolveCodeEnvironmentMoveCapabilities,
   resolveCodeEnvironmentTransitionVersion,
 } = require('@librechat/api');
-const { EModelEndpoint, defaultSocialLogins } = require('librechat-data-provider');
+const {
+  EModelEndpoint,
+  defaultSocialLogins,
+  applyModelStatus,
+} = require('librechat-data-provider');
 const { logger, getTenantId, SystemCapabilities } = require('@librechat/data-schemas');
 const { hasCapability, hasConfigCapability } = require('~/server/middleware/roles/capabilities');
 const { getLdapConfig } = require('~/server/services/Config/ldap');
@@ -302,7 +307,10 @@ router.get('/', async function (req, res) {
         endpoint: EModelEndpoint.agents,
       }),
       turnstile: appConfig?.turnstileConfig,
-      modelSpecs: sanitizeModelSpecs(excludeHiddenModelSpecs(appConfig?.modelSpecs)),
+      modelSpecs: applyModelStatus(
+        sanitizeModelSpecs(excludeHiddenModelSpecs(appConfig?.modelSpecs)),
+        await getModelStatusReader().report(),
+      ),
       balance: balanceConfig,
       bundlerURL: process.env.SANDPACK_BUNDLER_URL,
       staticBundlerURL: process.env.SANDPACK_STATIC_BUNDLER_URL,
@@ -360,6 +368,25 @@ router.get('/', async function (req, res) {
     return res.status(200).send(payload);
   } catch (err) {
     logger.error('Error in startup config', err);
+    return res.status(500).send({ error: err.message });
+  }
+});
+
+/**
+ * Each model's state now (ready, at its limit until a time, unknown), from the model
+ * bridge's limit data. The client reads it while it runs and puts it on the picker's
+ * entries, so a limit starting or ending shows without a reload.
+ */
+router.get('/model-status', async function (req, res) {
+  if (!req.user) {
+    return res.status(401).send({ error: 'Unauthorized' });
+  }
+  try {
+    const report = await getModelStatusReader().report();
+    res.set('Cache-Control', 'no-store');
+    return res.status(200).send(report ?? { models: {} });
+  } catch (err) {
+    logger.error('Error reading model status', err);
     return res.status(500).send({ error: err.message });
   }
 });

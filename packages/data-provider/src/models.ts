@@ -1,3 +1,4 @@
+import type { TModelStatus } from './modelStatus';
 import { z } from 'zod';
 import type { AgentSubagentsConfig } from './types/agents';
 import type { TModelSpecPreset } from './schemas';
@@ -16,6 +17,8 @@ export type TModelSpec = {
   name: string;
   label: string;
   preset: TModelSpecPreset;
+  /** The model's state now, from the model bridge's limit data (set by the server, never by config). */
+  status?: TModelStatus;
   order?: number;
   default?: boolean;
   softDefault?: boolean;
@@ -180,6 +183,9 @@ export const tModelSpecSchema = z.object({
   name: z.string(),
   label: z.string(),
   preset: tModelSpecPresetSchema,
+  status: z
+    .object({ state: z.enum(['ready', 'limited', 'unknown']), until: z.string().optional() })
+    .optional(),
   order: z.number().optional(),
   default: z.boolean().optional(),
   softDefault: z.boolean().optional(),

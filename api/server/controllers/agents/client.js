@@ -8,6 +8,8 @@ const {
   buildRunToolSet,
   logToolError,
   sanitizeTitle,
+  answeringModelFor,
+  getModelStatusReader,
   payloadParser,
   createSafeUser,
   initializeAgent,
@@ -6028,6 +6030,22 @@ class AgentClient extends BaseClient {
     ) {
       clientOptions.model = endpointConfig.titleModel;
     }
+
+    /* A title asked of a model at its usage limit is refused; it goes to a model that answers
+     * now, and with none answering the conversation keeps its placeholder title. */
+    const titleModel = answeringModelFor(
+      clientOptions.model,
+      endpoint,
+      appConfig.modelSpecs?.list,
+      await getModelStatusReader().report(),
+    );
+    if (titleModel == null) {
+      logger.debug(
+        `[api/server/controllers/agents/client.js #titleConvo] No model answers now; title skipped (${clientOptions.model} is at its limit)`,
+      );
+      return;
+    }
+    clientOptions.model = titleModel;
 
     const options = await titleProviderConfig.getOptions({
       req,
