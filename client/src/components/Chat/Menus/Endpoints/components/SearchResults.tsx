@@ -12,6 +12,7 @@ import VirtualizedModelList from './VirtualizedModelList';
 import { shouldRenderEndpointOption } from '../utils';
 import { cn, getSpecAgentAvatarURL } from '~/utils';
 import SpecDescription from './SpecDescription';
+import ModelStatusBadge from './ModelStatusBadge';
 import { useFavorites } from '~/hooks';
 import SpecIcon from './SpecIcon';
 
@@ -217,15 +218,23 @@ export function SearchResults({ results, localize, searchValue }: SearchResultsP
 
         if (result.kind === 'spec') {
           const { spec } = result;
+          const isLimited = spec.status?.state === 'limited';
           return (
             <MenuItem
               key={spec.name}
-              onClick={() => handleSelectSpec(spec)}
+              onClick={() => {
+                if (!isLimited) {
+                  handleSelectSpec(spec);
+                }
+              }}
+              disabled={isLimited}
+              accessibleWhenDisabled
               aria-selected={selectedSpec === spec.name || undefined}
               aria-posinset={resultOffset + 1}
               aria-setsize={listboxSetSize}
               className={cn(
-                'flex w-full cursor-pointer justify-between rounded-lg px-2 text-sm',
+                'flex w-full justify-between rounded-lg px-2 text-sm aria-disabled:opacity-100',
+                isLimited ? 'cursor-default' : 'cursor-pointer',
                 spec.description ? 'items-start' : 'items-center',
               )}
             >
@@ -233,6 +242,7 @@ export function SearchResults({ results, localize, searchValue }: SearchResultsP
                 className={cn(
                   'flex w-full min-w-0 gap-2 px-1 py-1',
                   spec.description ? 'items-start' : 'items-center',
+                  isLimited && 'opacity-50',
                 )}
               >
                 {(spec.showIconInMenu ?? true) && (
@@ -249,6 +259,7 @@ export function SearchResults({ results, localize, searchValue }: SearchResultsP
                   <SpecDescription description={spec.description} />
                 </div>
               </div>
+              <ModelStatusBadge status={spec.status} className="self-center" />
               {selectedSpec === spec.name && (
                 <>
                   <CheckCircle2

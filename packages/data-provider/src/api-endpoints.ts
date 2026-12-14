@@ -271,6 +271,8 @@ export const actionOAuthBind = (actionId: string) =>
 export const config = (context?: StartupConfigContext) =>
   `${BASE_URL}/api/config${buildQuery({ context })}`;
 
+export const modelStatus = () => `${BASE_URL}/api/config/model-status`;
+
 export const prompts = () => `${BASE_URL}/api/prompts`;
 
 export const addPromptToGroup = (groupId: string) =>

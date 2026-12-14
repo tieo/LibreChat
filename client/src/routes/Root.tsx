@@ -40,6 +40,7 @@ import useSidebarState from '~/hooks/Nav/useSidebarState';
 import { TermsAndConditionsModal } from '~/components/ui';
 import useDrawerSwipe from '~/hooks/Nav/useDrawerSwipe';
 import { useHealthCheck } from '~/data-provider';
+import useModelStatusSync from '~/hooks/Config/useModelStatusSync';
 import { Banner } from '~/components/Banners';
 import store from '~/store';
 
@@ -109,6 +110,7 @@ export default function Root() {
   });
 
   useHealthCheck(isAuthenticated);
+  useModelStatusSync(isAuthenticated);
 
   const assistantsMap = useAssistantsMap({ isAuthenticated });
   const agentsMap = useAgentsMap({ isAuthenticated });

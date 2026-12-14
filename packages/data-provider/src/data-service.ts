@@ -1,3 +1,4 @@
+import type { TModelStatusReport } from './modelStatus';
 import type { AxiosResponse } from 'axios';
 import type {
   TTracePage,
@@ -381,6 +382,10 @@ export function getMCPOAuthStatus(flowId: string): Promise<mcp.MCPOAuthStatusRes
 
 export type StartupConfigOptions = {
   context?: config.StartupConfigContext;
+};
+
+export const getModelStatus = (): Promise<TModelStatusReport> => {
+  return request.get(endpoints.modelStatus());
 };
 
 export const getStartupConfig = (

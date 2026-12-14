@@ -9,6 +9,7 @@ import { useModelSelectorContext } from '../ModelSelectorContext';
 import { CustomMenuItem as MenuItem } from '../CustomMenu';
 import { cn, getSpecAgentAvatarURL } from '~/utils';
 import SpecDescription from './SpecDescription';
+import ModelStatusBadge from './ModelStatusBadge';
 import SpecIcon from './SpecIcon';
 
 interface ModelSpecItemProps {
@@ -29,6 +30,8 @@ export function ModelSpecItem({ spec, isSelected, posInSet, setSize }: ModelSpec
   const { ref: itemRef, isActive } = useIsActiveItem<HTMLDivElement>();
 
   const isFavorite = isFavoriteSpec(spec.name);
+  /** A model at its usage limit cannot be picked: every message to it would be refused until then. */
+  const isLimited = spec.status?.state === 'limited';
 
   const handleFavoriteClick = (e: React.MouseEvent) => {
     e.stopPropagation();
@@ -38,16 +41,26 @@ export function ModelSpecItem({ spec, isSelected, posInSet, setSize }: ModelSpec
   return (
     <MenuItem
       ref={itemRef}
-      onClick={() => handleSelectSpec(spec)}
+      onClick={() => {
+        if (!isLimited) {
+          handleSelectSpec(spec);
+        }
+      }}
+      disabled={isLimited}
+      accessibleWhenDisabled
       aria-selected={isSelected || undefined}
       aria-posinset={posInSet}
       aria-setsize={setSize}
-      className="group flex w-full cursor-pointer items-center justify-between rounded-lg px-2 text-sm"
+      className={cn(
+        'group flex w-full items-center justify-between rounded-lg px-2 text-sm aria-disabled:opacity-100',
+        isLimited ? 'cursor-default' : 'cursor-pointer',
+      )}
     >
       <div
         className={cn(
           'flex w-full min-w-0 gap-2 px-1 py-1',
           spec.description ? 'items-start' : 'items-center',
+          isLimited && 'opacity-50',
         )}
       >
         {showIconInMenu && (
@@ -64,6 +77,7 @@ export function ModelSpecItem({ spec, isSelected, posInSet, setSize }: ModelSpec
           <SpecDescription description={spec.description} />
         </div>
       </div>
+      <ModelStatusBadge status={spec.status} />
       <button
         type="button"
         tabIndex={isActive ? 0 : -1}
