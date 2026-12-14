@@ -4253,6 +4253,42 @@ describe('AgentClient - titleConvo', () => {
       errorSpy.mockRestore();
     });
 
+    it('does not report cancellation by the title request as a provider error', async () => {
+      const { logger } = require('@librechat/data-schemas');
+      const errorSpy = jest.spyOn(logger, 'error').mockImplementation(() => logger);
+      const abortController = new AbortController();
+      try {
+        mockRun.generateTitle.mockImplementation(async ({ chainOptions }) => {
+          expect(chainOptions.signal).toBe(abortController.signal);
+          abortController.abort();
+          throw chainOptions.signal.reason;
+        });
+        await expect(client.titleConvo({ text: 'Test title', abortController })).resolves.toBeUndefined();
+        expect(errorSpy).not.toHaveBeenCalled();
+      } finally {
+        errorSpy.mockRestore();
+      }
+    });
+
+    it('keeps logging genuine title failures when the title request is also cancelled', async () => {
+      const { logger } = require('@librechat/data-schemas');
+      const errorSpy = jest.spyOn(logger, 'error').mockImplementation(() => logger);
+      const abortController = new AbortController();
+      try {
+        mockRun.generateTitle.mockImplementation(async () => {
+          abortController.abort();
+          throw new Error('Provider failed');
+        });
+        await client.titleConvo({ text: 'Test title', abortController });
+        expect(errorSpy).toHaveBeenCalledWith(
+          '[api/server/controllers/agents/client.js #titleConvo] Error',
+          expect.objectContaining({ type: 'Error' }),
+        );
+      } finally {
+        errorSpy.mockRestore();
+      }
+    });
+
     it('logs a title model quota refusal as a warning with safe metadata only', async () => {
       const { logger } = require('@librechat/data-schemas');
       const warn = jest.spyOn(logger, 'warn').mockImplementation(() => logger);

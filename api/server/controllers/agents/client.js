@@ -168,6 +168,7 @@ const {
   stampMcpServerIdentities,
   getDynamicToolContexts,
   getSafeErrorMetadata,
+  isOwnedAbortError,
   createInitializedAgentContextFingerprint,
   createSkillContentDigest,
   normalizeAgentEventActorDiscoveredTools,
@@ -6195,6 +6196,9 @@ class AgentClient extends BaseClient {
 
       return sanitizeTitle(titleResult.title);
     } catch (err) {
+      if (isOwnedAbortError(err, abortController.signal)) {
+        return;
+      }
       const metadata = getSafeErrorMetadata(err);
       if (safelyResolveModelRateLimitError(err) != null) {
         logger.warn(
