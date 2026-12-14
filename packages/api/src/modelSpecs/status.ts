@@ -20,7 +20,12 @@ export type ModelStatusReaderOptions = {
 
 type BridgeAnswer = { readAt?: string; models?: Record<string, TModelStatus>; error?: string };
 
-export function createModelStatusReader(options: ModelStatusReaderOptions = {}) {
+export type ModelStatusReader = {
+  /** The current report: null where none was read or the last good read is too old. */
+  report: () => Promise<TModelStatusReport | null>;
+};
+
+export function createModelStatusReader(options: ModelStatusReaderOptions = {}): ModelStatusReader {
   const {
     url,
     key,
@@ -90,13 +95,13 @@ export function createModelStatusReader(options: ModelStatusReaderOptions = {}) 
     return last.report;
   }
 
-  return { report };
+  return { report: report };
 }
 
-let shared: ReturnType<typeof createModelStatusReader> | null = null;
+let shared: ModelStatusReader | null = null;
 
 /** The process's reader, configured from the environment. */
-export function getModelStatusReader() {
+export function getModelStatusReader(): ModelStatusReader {
   if (!shared) {
     shared = createModelStatusReader({
       url: process.env.MODEL_STATUS_URL,
