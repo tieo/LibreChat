@@ -1,10 +1,31 @@
 import {
+  autoRedirectsToOpenId,
   persistRedirectToSession,
   getPostLoginRedirect,
   isSafeRedirect,
   hasStoredRedirect,
   SESSION_KEY,
 } from '../redirect';
+
+describe('autoRedirectsToOpenId', () => {
+  const config = {
+    openidLoginEnabled: true,
+    openidAutoRedirect: true,
+    serverDomain: 'https://chat.example.com',
+  };
+
+  it('starts provider sign-in without the chooser on ordinary and deep-link login', () => {
+    expect(autoRedirectsToOpenId(config, '')).toBe(true);
+    expect(autoRedirectsToOpenId(config, '?redirect_to=%2Fc%2F123')).toBe(true);
+  });
+
+  it('keeps the explicit manual login route and waits for valid configuration', () => {
+    expect(autoRedirectsToOpenId(config, '?redirect=false')).toBe(false);
+    expect(autoRedirectsToOpenId(undefined, '')).toBe(false);
+    expect(autoRedirectsToOpenId({ ...config, serverDomain: '' }, '')).toBe(false);
+    expect(autoRedirectsToOpenId({ ...config, openidAutoRedirect: false }, '')).toBe(false);
+  });
+});
 
 describe('isSafeRedirect', () => {
   it('accepts a simple relative path', () => {

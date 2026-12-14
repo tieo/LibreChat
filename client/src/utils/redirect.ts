@@ -1,8 +1,23 @@
+import type { TStartupConfig } from 'librechat-data-provider';
+
 export const REDIRECT_PARAM = 'redirect_to';
 export const SESSION_KEY = 'post_login_redirect_to';
 
 /** Matches `/login` as a full path segment, with optional basename prefix (e.g. `/librechat/login/2fa`) */
 const LOGIN_PATH_RE = /(?:^|\/)login(?:\/|$)/;
+
+/** Automatic login bypasses the provider chooser when OIDC is the configured entry point. */
+export function autoRedirectsToOpenId(
+  config: Pick<TStartupConfig, 'openidLoginEnabled' | 'openidAutoRedirect' | 'serverDomain'> | null | undefined,
+  search: string,
+): boolean {
+  return Boolean(
+    config?.openidLoginEnabled &&
+    config.openidAutoRedirect &&
+    config.serverDomain &&
+    new URLSearchParams(search).get('redirect') !== 'false',
+  );
+}
 
 /** Session storage is blocked outright in embedded and private contexts, where it throws on
  * access rather than returning null. The destination is a convenience, never a credential, so a

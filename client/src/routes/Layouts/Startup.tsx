@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Outlet, useNavigate, useLocation } from 'react-router-dom';
 import type { TStartupConfig } from 'librechat-data-provider';
-import { REDIRECT_PARAM, hasStoredRedirect } from '~/utils';
+import { REDIRECT_PARAM, autoRedirectsToOpenId, hasStoredRedirect } from '~/utils';
 import { TranslationKeys, useLocalize } from '~/hooks';
 import { useGetStartupConfig } from '~/data-provider';
 import AuthLayout from '~/components/Auth/AuthLayout';
@@ -60,6 +60,10 @@ export default function StartupLayout({ isAuthenticated }: { isAuthenticated?: b
     startupConfig,
     isFetching,
   };
+
+  if (location.pathname === '/login' && autoRedirectsToOpenId(startupConfig, location.search)) {
+    return <Outlet context={contextValue} />;
+  }
 
   return (
     <AuthLayout
