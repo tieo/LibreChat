@@ -48,16 +48,21 @@ function Login() {
       oauthError != null && Object.hasOwn(oauthErrorKeys, oauthError)
         ? oauthErrorKeys[oauthError]
         : undefined;
+    const newParams = new URLSearchParams(searchParams);
     if (oauthErrorKey != null) {
       showToast({
         message: localize(oauthErrorKey),
         status: 'error',
       });
-      const newParams = new URLSearchParams(searchParams);
       newParams.delete('error');
+    }
+    if (startupConfig && !startupConfig.openidAutoRedirect && newParams.get('redirect') === 'false') {
+      newParams.delete('redirect');
+    }
+    if (newParams.toString() !== searchParams.toString()) {
       setSearchParams(newParams, { replace: true });
     }
-  }, [searchParams, setSearchParams, showToast, localize, location.state]);
+  }, [searchParams, setSearchParams, showToast, localize, location.state, startupConfig]);
 
   useEffect(() => {
     if (shouldAutoRedirect && startupConfig?.serverDomain) {
