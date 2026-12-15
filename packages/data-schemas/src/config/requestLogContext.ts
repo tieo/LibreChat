@@ -56,7 +56,9 @@ const STRUCTURED_EVENT_LOG_CONTEXT_KEYS = [
 
 type LogContextKey =
   | (typeof REQUEST_LOG_CONTEXT_KEYS)[number]
-  | (typeof STRUCTURED_EVENT_LOG_CONTEXT_KEYS)[number];
+  | (typeof STRUCTURED_EVENT_LOG_CONTEXT_KEYS)[number]
+  | 'type'
+  | 'status';
 
 const LOG_CONTEXT_KEYS: readonly LogContextKey[] = [
   ...REQUEST_LOG_CONTEXT_KEYS,
@@ -70,9 +72,11 @@ const IDENTITY_FREE_EVENT_NAMES = new Set([
   'jwt_auth_recovered',
   'tenant_isolation_error',
 ]);
+const TITLE_FAILURE_EVENT = 'librechat.conversation.title.failed';
 const STRUCTURED_EVENT_NAMES = new Set([
   ...IDENTITY_FREE_EVENT_NAMES,
   'librechat.langfuse.connection.changed',
+  TITLE_FAILURE_EVENT,
 ]);
 const STRUCTURED_EVENT_LOG_CONTEXT_KEY_SET = new Set<string>(STRUCTURED_EVENT_LOG_CONTEXT_KEYS);
 const MAX_LOG_CONTEXT_ARRAY_LENGTH = 10;
@@ -136,6 +140,20 @@ export function formatLogContext(info: LogContextInfo): string {
       context[key] = value;
     }
   });
+
+  if (info.event_name === TITLE_FAILURE_EVENT) {
+    if (info.type === 'Error' || info.type === 'UnknownError') {
+      context.type = info.type;
+    }
+    if (
+      typeof info.status === 'number' &&
+      Number.isInteger(info.status) &&
+      info.status >= 100 &&
+      info.status <= 599
+    ) {
+      context.status = info.status;
+    }
+  }
 
   return Object.keys(context).length > 0 ? JSON.stringify(context) : '';
 }

@@ -6206,7 +6206,10 @@ class AgentClient extends BaseClient {
           metadata,
         );
       } else {
-        logger.error('[api/server/controllers/agents/client.js #titleConvo] Error', metadata);
+        logger.error('[api/server/controllers/agents/client.js #titleConvo] Error', {
+          ...metadata,
+          event_name: 'librechat.conversation.title.failed',
+        });
       }
       return;
     }

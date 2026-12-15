@@ -1,4 +1,4 @@
-import { attachRequestContext, formatLogContext } from './requestLogContext';
+import { appendLogContext, attachRequestContext, formatLogContext } from './requestLogContext';
 import { tenantStorage } from './tenantContext';
 
 describe('attachRequestContext', () => {
@@ -9,6 +9,30 @@ describe('attachRequestContext', () => {
     requestMethod: 'POST',
     requestPath: '/api/example',
   };
+
+  it('renders only the bounded title failure diagnostic and request fields on the console', () =>
+    tenantStorage.run(context, () => {
+      const message = 'Title generation failed';
+      const info = attachRequestContext({
+        level: 'error',
+        message,
+        event_name: 'librechat.conversation.title.failed',
+        type: 'Error',
+        status: 503,
+        response: { data: 'private-provider-body' },
+        stack: 'private-provider-stack',
+      });
+
+      const line = appendLogContext(message, info);
+      expect(line).toContain('"requestId":"request-123"');
+      expect(line).toContain('"event_name":"librechat.conversation.title.failed"');
+      expect(line).toContain('"type":"Error"');
+      expect(line).toContain('"status":503');
+      expect(line).not.toContain('private-provider');
+      const malformed = formatLogContext({ ...info, type: 'private-provider-type', status: 600 });
+      expect(malformed).not.toMatch(/private-provider|"status"/);
+      expect(formatLogContext({ ...info, event_name: undefined })).not.toMatch(/"type"|"status"/);
+    }));
 
   it.each([
     'jwt_auth_fallback_attempt',
