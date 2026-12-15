@@ -89,6 +89,7 @@ export * from './reasoningLabels';
 export * from './refusal';
 export * from './toolValidation';
 export * from './toolTiming';
+export * from './titleGeneration';
 export * from './remote';
 export * from './queuedTurns';
 export * from './queuedTurnHttp';

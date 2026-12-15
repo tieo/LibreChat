@@ -1,4 +1,4 @@
-const { isEnabled } = require('@librechat/api');
+const { generateAgentTitle, isEnabled } = require('@librechat/api');
 const { logger } = require('@librechat/data-schemas');
 const { CacheKeys } = require('librechat-data-provider');
 const getLogStores = require('~/cache/getLogStores');
@@ -52,7 +52,7 @@ const addTitle = async (
     return;
   }
 
-  if (client.options.titleConvo === false) {
+  if (client?.options?.titleConvo === false || typeof client?.titleConvo !== 'function') {
     return;
   }
 
@@ -69,50 +69,12 @@ const addTitle = async (
 
   const titleCache = getLogStores(CacheKeys.GEN_TITLE);
   const key = `${req.user.id}-${convoId}`;
-  /** @type {NodeJS.Timeout} */
-  let timeoutId;
   try {
-    const timeoutPromise = new Promise((_, reject) => {
-      timeoutId = setTimeout(() => reject(new Error('Title generation timeout')), 45000);
-    }).catch((error) => {
-      logger.error('Title error:', error);
-    });
-
-    let titlePromise;
-    let abortController = new AbortController();
-    /** Propagate a request abort (Stop) to the title generation so a cancelled
-     *  turn does not consume the title model or surface a title. */
-    if (signal) {
-      if (signal.aborted) {
-        abortController.abort();
-      } else {
-        signal.addEventListener('abort', () => abortController.abort(), { once: true });
-      }
-    }
-    if (client && typeof client.titleConvo === 'function') {
-      titlePromise = Promise.race([
-        client
-          .titleConvo({
-            text,
-            abortController,
-            immediate,
-          })
-          .catch((error) => {
-            logger.error('Client title error:', error);
-          }),
-        timeoutPromise,
-      ]);
-    } else {
-      return;
-    }
-
-    const generatedTitle = await titlePromise;
-    if (!abortController.signal.aborted) {
-      abortController.abort();
-    }
-    if (timeoutId) {
-      clearTimeout(timeoutId);
-    }
+    const generatedTitle = await generateAgentTitle(
+      (abortController) => client.titleConvo({ text, abortController, immediate }),
+      signal,
+      (kind, error) => logger.error(kind === 'timeout' ? 'Title error:' : 'Client title error:', error),
+    );
 
     if (!generatedTitle) {
       logger.debug(`[${key}] No title generated`);

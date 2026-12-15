@@ -25,6 +25,7 @@ jest.mock('~/models', () => ({
 }));
 
 const addTitle = require('./title');
+const { logger } = require('@librechat/data-schemas');
 
 const flush = () => new Promise((resolve) => setImmediate(resolve));
 
@@ -39,6 +40,70 @@ describe('agents addTitle', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     mockCacheStore.clear();
+  });
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  it('settles when the owning signal aborts even if the title client never settles', async () => {
+    jest.useFakeTimers();
+    const owner = new AbortController();
+    const client = makeClient();
+    let rejectTitle;
+    client.titleConvo.mockImplementation(
+      () => new Promise((_, reject) => {
+        rejectTitle = reject;
+      }),
+    );
+    const onTitleGenerated = jest.fn();
+    let settled = false;
+    const pending = addTitle(makeReq(), {
+      text: 'hello',
+      client,
+      conversationId: 'cid-stopped',
+      signal: owner.signal,
+      onTitleGenerated,
+    }).then(() => {
+      settled = true;
+    });
+
+    await jest.advanceTimersByTimeAsync(1);
+    owner.abort();
+    expect(client.titleConvo.mock.calls[0][0].abortController.signal.aborted).toBe(true);
+    await jest.advanceTimersByTimeAsync(0);
+    expect(settled).toBe(true);
+    expect(jest.getTimerCount()).toBe(0);
+    rejectTitle(new Error('Late title client failure'));
+    await jest.advanceTimersByTimeAsync(45000);
+    await pending;
+    expect(logger.error).not.toHaveBeenCalled();
+    expect(mockCache.set).not.toHaveBeenCalled();
+    expect(mockSaveConvo).not.toHaveBeenCalled();
+    expect(onTitleGenerated).not.toHaveBeenCalled();
+  });
+
+  it('reports the genuine 45-second deadline once and aborts the title client', async () => {
+    jest.useFakeTimers();
+    const owner = new AbortController();
+    const client = makeClient();
+    client.titleConvo.mockImplementation(() => new Promise(() => {}));
+    const pending = addTitle(makeReq(), {
+      text: 'hello',
+      client,
+      conversationId: 'cid-timeout',
+      signal: owner.signal,
+    });
+
+    await jest.advanceTimersByTimeAsync(44999);
+    expect(logger.error).not.toHaveBeenCalled();
+    await jest.advanceTimersByTimeAsync(1);
+    await pending;
+    expect(logger.error).toHaveBeenCalledTimes(1);
+    expect(logger.error).toHaveBeenCalledWith('Title error:', new Error('Title generation timeout'));
+    expect(client.titleConvo.mock.calls[0][0].abortController.signal.aborted).toBe(true);
+    expect(owner.signal.aborted).toBe(false);
+    expect(mockSaveConvo).not.toHaveBeenCalled();
+    expect(jest.getTimerCount()).toBe(0);
   });
 
   it('uses the explicit conversationId for the cache key and saveConvo (immediate mode)', async () => {
@@ -242,7 +307,7 @@ describe('agents addTitle', () => {
     expect(mockSaveConvo).not.toHaveBeenCalled();
   });
 
-  it('propagates the abort signal to the title model call', async () => {
+  it('skips the title model call when the turn already stopped', async () => {
     const client = makeClient();
     const ac = new AbortController();
     ac.abort();
@@ -256,17 +321,23 @@ describe('agents addTitle', () => {
       signal: ac.signal,
     });
 
-    const { abortController } = client.titleConvo.mock.calls[0][0];
-    expect(abortController.signal.aborted).toBe(true);
+    expect(client.titleConvo).not.toHaveBeenCalled();
+    expect(mockCache.set).not.toHaveBeenCalled();
   });
 
   it('discards the title without persisting when the stream is superseded', async () => {
     const client = makeClient();
     const ac = new AbortController();
     const onTitleGenerated = jest.fn();
-    ac.abort();
+    let resolveCache;
+    mockCache.set.mockImplementationOnce((key, title) => {
+      mockCacheStore.set(key, title);
+      return new Promise((resolve) => {
+        resolveCache = resolve;
+      });
+    });
 
-    await addTitle(makeReq(), {
+    const pending = addTitle(makeReq(), {
       text: 'hi',
       client,
       conversationId: 'cid',
@@ -277,6 +348,11 @@ describe('agents addTitle', () => {
       onTitleGenerated,
     });
 
+    await flush();
+    ac.abort();
+    resolveCache();
+    await pending;
+
     expect(onTitleGenerated).not.toHaveBeenCalled();
     expect(mockSaveConvo).not.toHaveBeenCalled();
     expect(mockCache.delete).toHaveBeenCalledWith('user-1-cid');
@@ -285,20 +361,26 @@ describe('agents addTitle', () => {
   it("does not delete a replacement stream's cached title when superseded", async () => {
     const client = makeClient('Stale Title');
     const ac = new AbortController();
-    ac.abort();
-    // Simulate a replacement stream having cached its own (newer) title under the
-    // shared `userId-conversationId` key by the time this stale task re-reads it.
-    mockCache.get.mockImplementationOnce(() => 'Newer Title');
+    let resolveConvo;
+    const convoReady = new Promise((resolve) => {
+      resolveConvo = resolve;
+    });
 
-    await addTitle(makeReq(), {
+    const pending = addTitle(makeReq(), {
       text: 'hi',
       client,
       conversationId: 'cid',
       immediate: true,
-      convoReady: Promise.resolve(),
+      convoReady,
       signal: ac.signal,
       discardSignal: ac.signal,
     });
+
+    await flush();
+    ac.abort();
+    mockCacheStore.set('user-1-cid', 'Newer Title');
+    resolveConvo();
+    await pending;
 
     expect(mockCache.delete).not.toHaveBeenCalled();
     expect(mockSaveConvo).not.toHaveBeenCalled();
