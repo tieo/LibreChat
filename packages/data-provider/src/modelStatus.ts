@@ -4,13 +4,15 @@ import type { TModelSpec } from './models';
  * A model's state now, as the model bridge's own limit data has it:
  * - `ready`: it takes requests now
  * - `limited`: it is at its usage limit until `until` (ISO time)
+ * - `unavailable`: every serving sign-in is refused, signed out, or has no plan (`reason`)
  * - `unknown`: the bridge keeps no limit data for it, or the data could not be read
  */
-export type TModelState = 'ready' | 'limited' | 'unknown';
+export type TModelState = 'ready' | 'limited' | 'unavailable' | 'unknown';
 
 export type TModelStatus = {
   state: TModelState;
   until?: string;
+  reason?: string;
 };
 
 /** What `GET /api/config/model-status` answers: each model's state by model id. */
@@ -40,7 +42,7 @@ function untilMs(status?: TModelStatus): number {
 
 /**
  * The spec a new chat starts on: in list order, the first that is ready; else the first
- * whose state is unknown; else the limited one whose limit ends first.
+ * whose state is unknown; else the limited one whose limit ends first; never an unavailable one.
  */
 export function pickAnsweringSpec<T extends TModelSpec>(list: T[]): T | undefined {
   const ready = list.find((s) => s.status?.state === 'ready');
@@ -51,12 +53,16 @@ export function pickAnsweringSpec<T extends TModelSpec>(list: T[]): T | undefine
   if (unknown) {
     return unknown;
   }
-  return [...list].sort((a, b) => untilMs(a.status) - untilMs(b.status))[0];
+  const limited = list.filter((s) => s.status?.state === 'limited');
+  if (limited.length === 0) {
+    return undefined;
+  }
+  return [...limited].sort((a, b) => untilMs(a.status) - untilMs(b.status))[0];
 }
 
 /**
- * The best state among specs, for a group's row: ready over unknown over limited, and a
- * limited group shows the soonest end.
+ * The best state among specs, for a group's row: ready over unknown over limited over
+ * unavailable, and a limited group shows the soonest end.
  */
 export function bestModelStatus(specs: Pick<TModelSpec, 'status'>[]): TModelStatus {
   if (specs.some((s) => s.status?.state === 'ready')) {
@@ -65,8 +71,13 @@ export function bestModelStatus(specs: Pick<TModelSpec, 'status'>[]): TModelStat
   if (specs.length === 0 || specs.some((s) => !s.status || s.status.state === 'unknown')) {
     return UNKNOWN;
   }
-  const soonest = [...specs].sort((a, b) => untilMs(a.status) - untilMs(b.status))[0];
-  return soonest.status ?? UNKNOWN;
+  const limited = specs.filter((s) => s.status?.state === 'limited');
+  if (limited.length > 0) {
+    const soonest = [...limited].sort((a, b) => untilMs(a.status) - untilMs(b.status))[0];
+    return soonest.status ?? UNKNOWN;
+  }
+  const unavailable = specs.find((s) => s.status?.state === 'unavailable');
+  return unavailable?.status ?? UNKNOWN;
 }
 
 /**

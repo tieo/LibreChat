@@ -99,4 +99,12 @@ describe('answeringModelFor', () => {
     const report = { models: { 'claude-opus-5-5': limited, 'gpt-6.3-astra': limited, 'gpt-x': { state: 'ready' } } };
     expect(answeringModelFor('claude-opus-5-5', 'Subscriptions', specs, report)).toBeNull();
   });
+
+  it('moves an unavailable title model to the first answering one, or skips when none answers', () => {
+    const unavailable = { state: 'unavailable', reason: 'no_plan' };
+    const report = { models: { 'claude-opus-5-5': unavailable, 'gpt-6.3-astra': { state: 'ready' } } };
+    expect(answeringModelFor('claude-opus-5-5', 'Subscriptions', specs, report)).toBe('gpt-6.3-astra');
+    const none = { models: { 'claude-opus-5-5': unavailable, 'gpt-6.3-astra': unavailable } };
+    expect(answeringModelFor('claude-opus-5-5', 'Subscriptions', specs, none)).toBeNull();
+  });
 });

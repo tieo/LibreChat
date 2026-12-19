@@ -97,11 +97,21 @@ describe('bestModelStatus', () => {
     expect(bestModelStatus([limitedA, { status: { state: 'ready' } }])).toEqual({ state: 'ready' });
     expect(bestModelStatus([limitedA, { status: { state: 'unknown' } }])).toEqual({ state: 'unknown' });
     expect(bestModelStatus([limitedA, limitedB])).toEqual(limitedB.status);
+    const unavailable = { status: { state: 'unavailable' as const, reason: 'no_plan' } };
+    expect(bestModelStatus([unavailable, limitedA])).toEqual(limitedA.status);
+    expect(bestModelStatus([unavailable])).toEqual(unavailable.status);
   });
 });
 
 describe('pickAnsweringSpec', () => {
   it('returns nothing for an empty list', () => {
     expect(pickAnsweringSpec([])).toBeUndefined();
+  });
+
+  it('skips unavailable specs and returns undefined when every spec is unavailable', () => {
+    const unavailableSpec = { ...spec('claude-opus-5-5'), status: { state: 'unavailable' as const, reason: 'no_plan' } };
+    const limitedSpec = { ...spec('gpt-6.3-astra'), status: { state: 'limited' as const, until: CODEX_UNTIL } };
+    expect(pickAnsweringSpec([unavailableSpec, limitedSpec])).toEqual(limitedSpec);
+    expect(pickAnsweringSpec([unavailableSpec])).toBeUndefined();
   });
 });

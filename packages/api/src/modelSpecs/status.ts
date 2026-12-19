@@ -113,8 +113,8 @@ export function getModelStatusReader(): ModelStatusReader {
 
 /**
  * The model a side request (a conversation's title) goes to: `model` itself unless the
- * report has it at its limit; then the first model of the spec list on the same endpoint
- * that answers now; null when none does, so the caller skips the request instead of
+ * report has it limited or unavailable; then the first model of the spec list on the same
+ * endpoint that answers now; null when none does, so the caller skips the request instead of
  * sending it to a model that refuses it. Without a report, `model` as configured.
  */
 export function answeringModelFor(
@@ -123,7 +123,8 @@ export function answeringModelFor(
   specs: Array<{ preset?: { endpoint?: string | null; model?: string | null } }> | undefined,
   report: TModelStatusReport | null,
 ): string | null {
-  if (!report || report.models[model]?.state !== 'limited') {
+  const state = report?.models[model]?.state;
+  if (!report || (state !== 'limited' && state !== 'unavailable')) {
     return model;
   }
   for (const spec of specs ?? []) {
