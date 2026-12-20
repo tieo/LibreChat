@@ -18,7 +18,11 @@ export type ModelStatusReaderOptions = {
   fetchImpl?: typeof fetch;
 };
 
-type BridgeAnswer = { readAt?: string; models?: Record<string, TModelStatus>; error?: string };
+type BridgeAnswer = {
+  readAt?: string;
+  models?: Record<string, TModelStatus & { why?: string }>;
+  error?: string;
+};
 
 export type ModelStatusReader = {
   /** The current report: null where none was read or the last good read is too old. */
@@ -61,7 +65,19 @@ export function createModelStatusReader(options: ModelStatusReaderOptions = {}):
       if (!body.readAt) {
         throw new Error(`model-status has no current read: ${body.error ?? 'no readAt'}`);
       }
-      last = { report: { readAt: body.readAt, models: body.models }, at: now() };
+      const models = Object.fromEntries(
+        Object.entries(body.models).map(([id, { why, ...status }]) => {
+          if (
+            status.state === 'unavailable' &&
+            status.reason == null &&
+            (why === 'no_plan' || why === 'signed_out' || why === 'refused')
+          ) {
+            status.reason = why;
+          }
+          return [id, status];
+        }),
+      );
+      last = { report: { readAt: body.readAt, models }, at: now() };
       if (lastError) {
         logger.info('[modelStatus] the bridge\'s limit data is read again');
       }

@@ -46,6 +46,32 @@ describe('createModelStatusReader', () => {
     expect(calls).toHaveLength(2);
   });
 
+  it('maps the bridge refusal reasons to the Chat status contract', async () => {
+    const { impl } = fakeFetch([
+      json({
+        readAt: okBody.readAt,
+        models: {
+          opus: { state: 'unavailable', why: 'no_plan' },
+          sonnet: { state: 'unavailable', why: 'signed_out' },
+          haiku: { state: 'unavailable', why: 'refused' },
+          fable: { state: 'unavailable', reason: 'no_plan' },
+          unknown: { state: 'unavailable', why: 'unexpected' },
+        },
+      }),
+    ]);
+    const reader = createModelStatusReader({ url: 'http://bridge/x', fetchImpl: impl });
+    await expect(reader.report()).resolves.toEqual({
+      readAt: okBody.readAt,
+      models: {
+        opus: { state: 'unavailable', reason: 'no_plan' },
+        sonnet: { state: 'unavailable', reason: 'signed_out' },
+        haiku: { state: 'unavailable', reason: 'refused' },
+        fable: { state: 'unavailable', reason: 'no_plan' },
+        unknown: { state: 'unavailable' },
+      },
+    });
+  });
+
   it('keeps the last report through failures for 5 minutes, then has none', async () => {
     let t = 1_000_000;
     const fail = async () => {
