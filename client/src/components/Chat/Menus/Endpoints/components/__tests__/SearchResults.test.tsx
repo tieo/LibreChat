@@ -134,6 +134,28 @@ describe('SearchResults', () => {
     jest.clearAllMocks();
   });
 
+  it.each(['limited', 'unavailable'] as const)('uses the picker rule for a %s model', (state) => {
+    mockSelectedValues = { endpoint: '', model: '', modelSpec: '' };
+    const spec: TModelSpec = {
+      name: 'sonnet',
+      label: 'Sonnet',
+      preset: { endpoint: 'anthropic', model: 'claude-sonnet-5-5' },
+      status: { state },
+    };
+    render(<SearchResults results={[spec]} localize={localize} searchValue="sonnet" />);
+    const item = screen.getByRole('menuitem');
+    expect(item).toHaveAttribute('data-model-id', 'claude-sonnet-5-5');
+    expect(item).toHaveAttribute('data-model-state', state);
+    fireEvent.click(item);
+    if (state === 'unavailable') {
+      expect(item).toHaveAttribute('aria-disabled', 'true');
+      expect(mockHandleSelectSpec).not.toHaveBeenCalled();
+    } else {
+      expect(item).not.toHaveAttribute('aria-disabled');
+      expect(mockHandleSelectSpec).toHaveBeenCalledWith(spec);
+    }
+  });
+
   it('marks model as selected when endpoint and model match with no active spec', () => {
     mockSelectedValues = { endpoint: 'anthropic', model: 'claude-opus-4-6', modelSpec: '' };
     render(
@@ -228,7 +250,11 @@ describe('SearchResults', () => {
 
   it('assigns search option positions across specs, marketplace, and endpoint rows', () => {
     mockSelectedValues = { endpoint: '', model: '', modelSpec: '' };
-    const spec = { name: 'preset', label: 'Preset' } as TModelSpec;
+    const spec: TModelSpec = {
+      name: 'preset',
+      label: 'Preset',
+      preset: { endpoint: 'anthropic', model: 'claude-sonnet-5-5' },
+    };
     const models = Array.from({ length: 101 }, (_, index) => ({
       name: `agent-${index}`,
     }));

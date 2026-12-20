@@ -30,8 +30,8 @@ export function ModelSpecItem({ spec, isSelected, posInSet, setSize }: ModelSpec
   const { ref: itemRef, isActive } = useIsActiveItem<HTMLDivElement>();
 
   const isFavorite = isFavoriteSpec(spec.name);
-  /** A model at its usage limit cannot be picked: every message to it would be refused until then. */
-  const isLimited = spec.status?.state === 'limited';
+  const state = spec.status?.state ?? 'unknown';
+  const isUnavailable = state === 'unavailable';
 
   const handleFavoriteClick = (e: React.MouseEvent) => {
     e.stopPropagation();
@@ -42,25 +42,28 @@ export function ModelSpecItem({ spec, isSelected, posInSet, setSize }: ModelSpec
     <MenuItem
       ref={itemRef}
       onClick={() => {
-        if (!isLimited) {
+        if (!isUnavailable) {
           handleSelectSpec(spec);
         }
       }}
-      disabled={isLimited}
+      disabled={isUnavailable}
+      aria-disabled={isUnavailable || undefined}
+      data-model-id={spec.preset.model}
+      data-model-state={state}
       accessibleWhenDisabled
       aria-selected={isSelected || undefined}
       aria-posinset={posInSet}
       aria-setsize={setSize}
       className={cn(
         'group flex w-full items-center justify-between rounded-lg px-2 text-sm aria-disabled:opacity-100',
-        isLimited ? 'cursor-default' : 'cursor-pointer',
+        isUnavailable ? 'cursor-default' : 'cursor-pointer',
       )}
     >
       <div
         className={cn(
           'flex w-full min-w-0 gap-2 px-1 py-1',
           spec.description ? 'items-start' : 'items-center',
-          isLimited && 'opacity-50',
+          (isUnavailable || state === 'limited') && 'opacity-50',
         )}
       >
         {showIconInMenu && (

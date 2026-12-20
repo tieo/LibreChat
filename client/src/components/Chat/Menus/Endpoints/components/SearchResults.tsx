@@ -218,23 +218,27 @@ export function SearchResults({ results, localize, searchValue }: SearchResultsP
 
         if (result.kind === 'spec') {
           const { spec } = result;
-          const isLimited = spec.status?.state === 'limited';
+          const state = spec.status?.state ?? 'unknown';
+          const isUnavailable = state === 'unavailable';
           return (
             <MenuItem
               key={spec.name}
               onClick={() => {
-                if (!isLimited) {
+                if (!isUnavailable) {
                   handleSelectSpec(spec);
                 }
               }}
-              disabled={isLimited}
+              disabled={isUnavailable}
+              aria-disabled={isUnavailable || undefined}
+              data-model-id={spec.preset.model}
+              data-model-state={state}
               accessibleWhenDisabled
               aria-selected={selectedSpec === spec.name || undefined}
               aria-posinset={resultOffset + 1}
               aria-setsize={listboxSetSize}
               className={cn(
                 'flex w-full justify-between rounded-lg px-2 text-sm aria-disabled:opacity-100',
-                isLimited ? 'cursor-default' : 'cursor-pointer',
+                isUnavailable ? 'cursor-default' : 'cursor-pointer',
                 spec.description ? 'items-start' : 'items-center',
               )}
             >
@@ -242,7 +246,7 @@ export function SearchResults({ results, localize, searchValue }: SearchResultsP
                 className={cn(
                   'flex w-full min-w-0 gap-2 px-1 py-1',
                   spec.description ? 'items-start' : 'items-center',
-                  isLimited && 'opacity-50',
+                  (isUnavailable || state === 'limited') && 'opacity-50',
                 )}
               >
                 {(spec.showIconInMenu ?? true) && (

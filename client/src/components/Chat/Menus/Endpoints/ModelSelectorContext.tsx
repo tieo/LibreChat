@@ -202,6 +202,9 @@ export function ModelSelectorProvider({ children, startupConfig }: ModelSelector
 
   const handleSelectSpec = useCallback(
     (spec: t.TModelSpec) => {
+      if (spec.status?.state === 'unavailable') {
+        return;
+      }
       let model = spec.preset.model ?? null;
       onSelectSpec?.(spec);
       /** Specs arrive with `preset.endpoint` materialized at config load. */

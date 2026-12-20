@@ -46,7 +46,8 @@ export default function useModelStatusSync(isAuthenticated: boolean) {
           was != null &&
           was.default === spec.default &&
           was.status?.state === spec.status?.state &&
-          was.status?.until === spec.status?.until
+          was.status?.until === spec.status?.until &&
+          was.status?.reason === spec.status?.reason
         );
       });
       // An unchanged answer keeps the cached object, so nothing reading the config re-renders.

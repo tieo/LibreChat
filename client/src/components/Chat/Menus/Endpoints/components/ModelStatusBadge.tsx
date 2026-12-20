@@ -1,4 +1,4 @@
-import { Clock, CircleHelp } from 'lucide-react';
+import { Ban, Clock, CircleHelp } from 'lucide-react';
 import type { TModelStatus } from 'librechat-data-provider';
 import { useLocalize } from '~/hooks';
 import { cn } from '~/utils';
@@ -70,6 +70,14 @@ export default function ModelStatusBadge({
         <Clock className="size-3.5" aria-hidden="true" />
         <span aria-hidden="true">{formatUntil(status.until)}</span>
         <span className="sr-only">{label}</span>
+      </span>
+    );
+  }
+
+  if (status?.state === 'unavailable') {
+    return (
+      <span className={base} data-model-state="unavailable">
+        <Ban className="size-3.5" aria-hidden="true" />
       </span>
     );
   }

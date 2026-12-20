@@ -125,12 +125,30 @@ describe('ModelSpecItem', () => {
 
   // 2026-12-14: Opus at its limit until 17 Dec was picked and its message refused.
   describe('model state', () => {
-    const limited: TModelSpec = { ...baseSpec, status: { state: 'limited', until: '2026-12-16T23:00:28Z' } };
+    const limited: TModelSpec = {
+      ...baseSpec,
+      status: { state: 'limited', until: '2026-12-16T23:00:28Z' },
+    };
 
-    it('a model at its limit shows when it answers again and cannot be picked', () => {
+    it('a model at its limit shows when it answers again and can be picked', () => {
       render(<ModelSpecItem spec={limited} isSelected={false} />);
       const item = screen.getByRole('menuitem');
+      expect(item).toHaveAttribute('data-model-id', 'gpt-5');
+      expect(item).toHaveAttribute('data-model-state', 'limited');
+      expect(item).not.toHaveAttribute('aria-disabled');
       expect(item.querySelector('[data-model-state="limited"]')).not.toBeNull();
+      fireEvent.click(item);
+      expect(mockHandleSelectSpec).toHaveBeenCalledWith(limited);
+    });
+
+    it('an unavailable model is disabled and cannot be picked', () => {
+      render(
+        <ModelSpecItem spec={{ ...baseSpec, status: { state: 'unavailable' } }} isSelected={false} />,
+      );
+      const item = screen.getByRole('menuitem');
+      expect(item).toHaveAttribute('data-model-id', 'gpt-5');
+      expect(item).toHaveAttribute('data-model-state', 'unavailable');
+      expect(item).toHaveAttribute('aria-disabled', 'true');
       fireEvent.click(item);
       expect(mockHandleSelectSpec).not.toHaveBeenCalled();
     });

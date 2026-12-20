@@ -77,6 +77,7 @@ function ModelSelectorContent() {
       render={
         <button
           data-testid="model-selector-button"
+          data-model-id={selectedSpec?.preset.model}
           aria-keyshortcuts={modelSelectorAriaKey}
           className="my-1 flex h-9 max-w-full items-center gap-2 rounded-xl border border-border-light bg-presentation px-3 py-2 text-sm text-text-primary hover:bg-surface-active-alt"
           aria-label={localize('com_ui_select_model')}
