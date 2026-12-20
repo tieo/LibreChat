@@ -19,6 +19,16 @@ describe('ModelStatusBadge', () => {
     expect(document.querySelector('[data-model-state="unknown"]')).not.toBeNull();
   });
 
+  it.each(['no_plan', 'signed_out', 'refused'])(
+    'announces the unavailable reason %s',
+    (reason) => {
+      render(<ModelStatusBadge status={{ state: 'unavailable', reason }} />);
+      const label = `com_ui_model_status_${reason}`;
+      expect(screen.getByTitle(label)).toBeTruthy();
+      expect(screen.getByText(label)).toBeTruthy();
+    },
+  );
+
   it('ready shows a dot with "now", compact drops the word', () => {
     const { rerender } = render(<ModelStatusBadge status={{ state: 'ready' }} />);
     expect(screen.getByText('com_ui_model_status_now')).toBeTruthy();

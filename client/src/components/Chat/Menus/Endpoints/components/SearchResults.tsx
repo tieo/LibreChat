@@ -12,7 +12,7 @@ import VirtualizedModelList from './VirtualizedModelList';
 import { shouldRenderEndpointOption } from '../utils';
 import { cn, getSpecAgentAvatarURL } from '~/utils';
 import SpecDescription from './SpecDescription';
-import ModelStatusBadge from './ModelStatusBadge';
+import ModelStatusBadge, { unavailableReasonLabel } from './ModelStatusBadge';
 import { useFavorites } from '~/hooks';
 import SpecIcon from './SpecIcon';
 
@@ -232,6 +232,7 @@ export function SearchResults({ results, localize, searchValue }: SearchResultsP
               aria-disabled={isUnavailable || undefined}
               data-model-id={spec.preset.model}
               data-model-state={state}
+              title={unavailableReasonLabel(spec.status, localize)}
               accessibleWhenDisabled
               aria-selected={selectedSpec === spec.name || undefined}
               aria-posinset={resultOffset + 1}

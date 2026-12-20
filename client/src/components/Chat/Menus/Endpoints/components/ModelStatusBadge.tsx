@@ -1,5 +1,6 @@
 import { Ban, Clock, CircleHelp } from 'lucide-react';
 import type { TModelStatus } from 'librechat-data-provider';
+import type { LocalizeFunction } from '~/common';
 import { useLocalize } from '~/hooks';
 import { cn } from '~/utils';
 
@@ -18,6 +19,23 @@ export function formatUntil(until: string, now = Date.now()): string {
       ? { weekday: 'short', hour: '2-digit', minute: '2-digit' }
       : { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' },
   );
+}
+
+export function unavailableReasonLabel(
+  status: TModelStatus | undefined,
+  localize: LocalizeFunction,
+): string | undefined {
+  if (status?.state !== 'unavailable') {
+    return;
+  }
+  switch (status.reason) {
+    case 'no_plan':
+      return localize('com_ui_model_status_no_plan');
+    case 'signed_out':
+      return localize('com_ui_model_status_signed_out');
+    case 'refused':
+      return localize('com_ui_model_status_refused');
+  }
 }
 
 function formatFull(until: string): string {
@@ -75,9 +93,11 @@ export default function ModelStatusBadge({
   }
 
   if (status?.state === 'unavailable') {
+    const label = unavailableReasonLabel(status, localize);
     return (
-      <span className={base} data-model-state="unavailable">
+      <span className={base} title={label} data-model-state="unavailable">
         <Ban className="size-3.5" aria-hidden="true" />
+        {label && <span className="sr-only">{label}</span>}
       </span>
     );
   }

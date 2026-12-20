@@ -9,7 +9,7 @@ import { useModelSelectorContext } from '../ModelSelectorContext';
 import { CustomMenuItem as MenuItem } from '../CustomMenu';
 import { cn, getSpecAgentAvatarURL } from '~/utils';
 import SpecDescription from './SpecDescription';
-import ModelStatusBadge from './ModelStatusBadge';
+import ModelStatusBadge, { unavailableReasonLabel } from './ModelStatusBadge';
 import SpecIcon from './SpecIcon';
 
 interface ModelSpecItemProps {
@@ -50,6 +50,7 @@ export function ModelSpecItem({ spec, isSelected, posInSet, setSize }: ModelSpec
       aria-disabled={isUnavailable || undefined}
       data-model-id={spec.preset.model}
       data-model-state={state}
+      title={unavailableReasonLabel(spec.status, localize)}
       accessibleWhenDisabled
       aria-selected={isSelected || undefined}
       aria-posinset={posInSet}
