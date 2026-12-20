@@ -1,11 +1,26 @@
 import { applyModelStatus, bestModelStatus, pickAnsweringSpec } from '../src/modelStatus';
 import type { TModelSpec } from '../src/models';
+import { tModelSpecSchema } from '../src/models';
 
 const spec = (model: string, extra: Partial<TModelSpec> = {}): TModelSpec =>
   ({ name: model, label: model, preset: { endpoint: 'Subscriptions', model }, ...extra }) as TModelSpec;
 
 const CLAUDE_UNTIL = '2026-12-16T23:00:28Z';
 const CODEX_UNTIL = '2026-12-19T04:02:54Z';
+
+describe('model spec status schema', () => {
+  it('preserves the unavailable state and its reason from the startup config', () => {
+    const status = { state: 'unavailable', reason: 'no_plan' } as const;
+    const unavailable = spec('claude-opus-5-5', {
+      preset: { endpoint: 'anthropic', model: 'claude-opus-5-5' },
+      status,
+    });
+    expect(tModelSpecSchema.parse(unavailable).status).toEqual(status);
+    expect(tModelSpecSchema.safeParse({ ...unavailable, status: { state: 'offline' } }).success).toBe(
+      false,
+    );
+  });
+});
 
 describe('applyModelStatus', () => {
   // 2026-12-14 15:21: Claude and Codex at their limits, Opus offered as the default as if usable.

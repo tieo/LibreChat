@@ -1,5 +1,6 @@
-import type { TModelStatus } from './modelStatus';
 import { z } from 'zod';
+import type { TModelStatus } from './modelStatus';
+import { modelStatusSchema } from './modelStatus';
 import type { AgentSubagentsConfig } from './types/agents';
 import type { TModelSpecPreset } from './schemas';
 import {
@@ -183,9 +184,7 @@ export const tModelSpecSchema = z.object({
   name: z.string(),
   label: z.string(),
   preset: tModelSpecPresetSchema,
-  status: z
-    .object({ state: z.enum(['ready', 'limited', 'unknown']), until: z.string().optional() })
-    .optional(),
+  status: modelStatusSchema.optional(),
   order: z.number().optional(),
   default: z.boolean().optional(),
   softDefault: z.boolean().optional(),

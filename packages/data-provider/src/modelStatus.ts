@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import type { TModelSpec } from './models';
 
 /**
@@ -7,13 +8,14 @@ import type { TModelSpec } from './models';
  * - `unavailable`: every serving sign-in is refused, signed out, or has no plan (`reason`)
  * - `unknown`: the bridge keeps no limit data for it, or the data could not be read
  */
-export type TModelState = 'ready' | 'limited' | 'unavailable' | 'unknown';
+export const modelStatusSchema = z.object({
+  state: z.enum(['ready', 'limited', 'unavailable', 'unknown']),
+  until: z.string().optional(),
+  reason: z.string().optional(),
+});
 
-export type TModelStatus = {
-  state: TModelState;
-  until?: string;
-  reason?: string;
-};
+export type TModelStatus = z.infer<typeof modelStatusSchema>;
+export type TModelState = TModelStatus['state'];
 
 /** What `GET /api/config/model-status` answers: each model's state by model id. */
 export type TModelStatusReport = {
